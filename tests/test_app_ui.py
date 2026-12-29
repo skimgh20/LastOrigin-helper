@@ -78,6 +78,20 @@ class AppUiTest(unittest.TestCase):
         self.assertIn("사용법", self.app.usage_button.cget("text"))
         self.assertIn("업데이트", self.app.update_button.cget("text"))
 
+    def test_selected_tab_is_saved(self):
+        import json
+        try:
+            self.app.notebook.select(2)
+            self.app.save_settings()
+            with open(self.settings_file, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertEqual(saved.get("tab"), 2)
+            self.assertEqual(saved.get("settings_version"),
+                             app_module.storage.SETTINGS_VERSION)
+        finally:
+            self.app.notebook.select(0)
+            self.app.save_settings()
+
     # ---------- 인식 탭 ----------
     def test_capture_guidance_when_no_window(self):
         if capture.is_windows():
@@ -249,7 +263,8 @@ class AppUiTest(unittest.TestCase):
             self.assertEqual(self.app.auto_combo_tree.set(combo_children[0], "combo"),
                              "932 + 낙원")
             self.app._set_auto_material("jeoljak")
-            self.assertEqual(self.app.auto_sub_notebook.index("now"), 1)
+            sub = self.app.auto_sub_notebook
+            self.assertEqual(sub.index(sub.select()), 1)
         finally:
             self.app._set_auto_speed("x3")
             self.app._set_auto_material("")

@@ -387,7 +387,8 @@ class LastOriginHelper(tk.Tk):
 
     def save_settings(self):
         try:
-            tab_index = int(self.notebook.index("now")) if hasattr(self, "notebook") else 0
+            tab_index = (int(self.notebook.index(self.notebook.select()))
+                         if hasattr(self, "notebook") and self.notebook.select() else 0)
         except (tk.TclError, ValueError):
             tab_index = 0
         geometry = storage.geometry_for_save(
