@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+.scrape/
+lastorigin-helper-settings.json
+lastorigin-helper-settings.json.bak
+*.tmp
+
+# GitHub App에 workflows 권한이 없어 워크플로 파일은 저장소에 올리지 않는다(로컬 준비만).
+.github/workflows/build-exe.yml

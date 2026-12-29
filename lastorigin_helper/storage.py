@@ -1,0 +1,131 @@
+"""설정 저장. 임시 파일에 쓴 뒤 교체하고 백업을 남긴다.
+
+저장 중 프로그램이 죽어도 기존 파일이 깨지지 않고,
+본 파일이 깨져 있으면 백업에서 복구한다.
+"""
+
+import json
+import os
+import re
+
+MAX_SETTINGS_BYTES = 4 * 1024 * 1024
+
+
+def save_json(path, obj):
+    """원자적 저장 + .bak 백업. 성공하면 True."""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    if os.path.exists(path):
+        bak_tmp = path + ".bak.tmp"
+        try:
+            with open(path, "rb") as src:
+                old = src.read(MAX_SETTINGS_BYTES + 1)
+            # 깨진 본 파일로 멀쩡한 .bak를 덮지 않는다.
+            try:
+                parsed_old = json.loads(old.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                parsed_old = None
+            if not isinstance(parsed_old, dict) or len(old) > MAX_SETTINGS_BYTES:
+                raise ValueError("기존 파일이 깨져 있어 백업을 유지한다")
+            with open(bak_tmp, "wb") as dst:
+                dst.write(old)
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(bak_tmp, path + ".bak")
+        except (OSError, ValueError):
+            try:
+                os.unlink(bak_tmp)
+            except OSError:
+                pass
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def load_json(path, default):
+    """본 파일 -> 백업 -> 기본값 순으로 읽는다."""
+    for candidate in (path, path + ".bak"):
+        try:
+            with open(candidate, "rb") as f:
+                raw = f.read(MAX_SETTINGS_BYTES + 1)
+            if len(raw) > MAX_SETTINGS_BYTES:
+                continue
+            value = json.loads(raw.decode("utf-8"))
+            if isinstance(value, dict):
+                return value
+        except (OSError, ValueError):
+            continue
+    return dict(default)
+
+
+AUTO_SPEEDS = ("x3", "x5")
+AUTO_MATERIALS = ("", "resources", "circuit", "red_chip", "blue_chip",
+                  "normal_parts", "normal_module", "advanced_parts",
+                  "advanced_module", "special_module", "alloy", "gene_seed",
+                  "jeoljak")
+
+
+def normalize_settings(raw):
+    """설정 dict를 앱이 기대하는 모양으로 정리한다."""
+    raw = raw if isinstance(raw, dict) else {}
+    target = raw.get("target")
+    if target not in ("game", "scrcpy", "full"):
+        target = "game"
+    speed = raw.get("auto_speed") if raw.get("auto_speed") in AUTO_SPEEDS else "x3"
+    material = raw.get("auto_material") if raw.get("auto_material") in AUTO_MATERIALS else ""
+    tab = raw.get("tab") if isinstance(raw.get("tab"), int) and 0 <= raw.get("tab") <= 9 else 0
+    return {
+        "target": target,
+        "adb_capture": raw.get("adb_capture") is not False,
+        "topmost": raw.get("topmost") is not False,
+        "scrcpy_path": raw.get("scrcpy_path", "") if isinstance(raw.get("scrcpy_path"), str) else "",
+        "geometry": sanitize_geometry(raw.get("geometry")),
+        "tab": tab,
+        "auto_speed": speed,
+        "auto_material": material,
+    }
+
+
+_GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+[+-]\d+)?$")
+DEFAULT_GEOMETRY = "660x780"
+MIN_WINDOW_WIDTH = 480
+MIN_WINDOW_HEIGHT = 540
+
+
+def sanitize_geometry(value, default=DEFAULT_GEOMETRY):
+    """저장된 창 크기 검사. 미니 모드 크기처럼 너무 작으면 기본값으로."""
+    if not isinstance(value, str):
+        return default
+    match = _GEOMETRY_RE.match(value.strip())
+    if not match:
+        return default
+    width, height = int(match.group(1)), int(match.group(2))
+    if width < MIN_WINDOW_WIDTH or height < MIN_WINDOW_HEIGHT:
+        return default
+    return value.strip()
+
+
+def geometry_for_save(current, mini_mode=False, normal_geometry=None,
+                      previous=None):
+    """설정에 저장할 창 크기. 미니 모드 크기는 저장하지 않는다."""
+    if mini_mode:
+        return sanitize_geometry(normal_geometry or previous)
+    return sanitize_geometry(current)
