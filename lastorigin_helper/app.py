@@ -1,7 +1,8 @@
 """라스트 오리진 PC 헬퍼 화면 (tkinter).
 
 정보 조회만 돕는다. 게임 조작·자동 입력 기능은 없다.
-캡처는 PC 게임 창(Last Origin) / scrcpy 미러링 창(읽기 전용 --no-control) / 전체 화면 /
+캡처는 PC 게임 창(Last Origin) / 휴대폰과 연결 창(Phone Link) /
+scrcpy 미러링 창(읽기 전용 --no-control) / 전체 화면 /
 ADB 화면 읽기(exec-out screencap -p)만 쓴다.
 """
 
@@ -14,30 +15,62 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import (__version__, advisor, capture, data, imaging, matching, ocr,
-               search, storage)
+from . import (__version__, advisor, capture, data, imaging, ocr,
+               search, storage, updater, viewmodel)
 
-FONT = ("맑은 고딕", 10)
-FONT_BOLD = ("맑은 고딕", 10, "bold")
-FONT_BIG = ("맑은 고딕", 15, "bold")
-FONT_SMALL = ("맑은 고딕", 8)
+# ---------- 글꼴 (맑은 고딕 통일) ----------
+FONT_FAMILY = "맑은 고딕"
+FONT = (FONT_FAMILY, 10)
+FONT_BOLD = (FONT_FAMILY, 10, "bold")
+FONT_HEAD = (FONT_FAMILY, 11, "bold")
+FONT_MED = (FONT_FAMILY, 12, "bold")
+FONT_BIG = (FONT_FAMILY, 15, "bold")
+FONT_SMALL = (FONT_FAMILY, 9)
+FONT_BTN = (FONT_FAMILY, 10, "bold")
+FONT_MAIN_BTN = (FONT_FAMILY, 13, "bold")
+FONT_ENTRY = (FONT_FAMILY, 11)
 
-TARGET_ORDER = [capture.TARGET_GAME, capture.TARGET_SCRCPY, capture.TARGET_FULL]
+# ---------- 색 ----------
+BG = "#EEF2F7"
+CARD = "#FFFFFF"
+BORDER = "#D6DEE8"
+TEXT = "#1B2733"
+MUTED = "#5B6B7C"
+ACCENT = "#1F5F8B"
+ACCENT_DARK = "#16486B"
+ACCENT_SOFT = "#E4EEF7"
+TEAL = "#0E7C86"
+STRIPE = "#F4F7FB"
+TOP_EVEN = "#E1F2E8"
+TOP_ODD = "#D5ECDD"
+TOP_FG = "#0F5132"
+BASE_EVEN = "#EAF3FC"
+BASE_ODD = "#DEEBF8"
+BASE_FG = "#16486B"
+WARN_BG = "#FFF4E0"
+WARN = "#A4550A"
+OK = "#1A7F37"
+DANGER = "#C0392B"
+
+TARGET_ORDER = [capture.TARGET_AUTO, capture.TARGET_PHONE_LINK, capture.TARGET_GAME,
+                capture.TARGET_SCRCPY, capture.TARGET_FULL]
 TARGET_LABEL_TO_CODE = {capture.TARGET_LABELS[t]: t for t in TARGET_ORDER}
 TARGET_LABEL_LIST = [capture.TARGET_LABELS[t] for t in TARGET_ORDER]
 
 RARITY_FILTERS = list(data.RARITY_FILTERS)
 UNIT_TYPE_FILTERS = ["전체"] + data.UNIT_TYPES
 ROLE_FILTERS = ["전체"] + data.UNIT_ROLES
-KIND_FILTERS = list(search.KINDS)
 
-MFG_SECTIONS = ["일반 제조", "특수 제조", "장비 제조"]
-MFG_SECTION_KEYS = {"일반 제조": "normal", "특수 제조": "special", "장비 제조": "equipment"}
-
-AUTO_SPEED_FILTERS = ["전체", "x3", "x5"]
-AUTO_MATERIAL_CHOICES = ["전체"] + [data.AUTO_MATERIAL_LABELS[k] for k in data.AUTO_MATERIAL_KEYS[1:]]
-AUTO_MATERIAL_LABEL_TO_KEY = {data.AUTO_MATERIAL_LABELS[k]: k for k in data.AUTO_MATERIAL_KEYS[1:]}
+AUTO_MATERIAL_CHOICES = ["전체"] + [data.AUTO_MATERIAL_LABELS[k]
+                                    for k in data.AUTO_MATERIAL_KEYS[1:]]
+AUTO_MATERIAL_LABEL_TO_KEY = {data.AUTO_MATERIAL_LABELS[k]: k
+                              for k in data.AUTO_MATERIAL_KEYS[1:]}
 AUTO_MATERIAL_LABEL_TO_KEY["전체"] = ""
+
+MANUAL_PLACEHOLDER = "화면 문구를 그대로 입력 — 예: 04:30 또는 콘스탄챠  (Enter로 바로 찾기)"
+SEARCH_PLACEHOLDER = viewmodel.SEARCH_PLACEHOLDER
+
+AUTO_HAVE_UPDATE = "update"
 
 
 def settings_path():
@@ -65,6 +98,10 @@ class LastOriginHelper(tk.Tk):
         self.mini_mode = False
         self._last_result = None
         self._normal_geometry = None
+        self._advanced_visible = False
+        self._pending_release = None
+        self._update_checking = False
+        self._usage_win = None
 
         self.target_var = tk.StringVar(
             value=capture.TARGET_LABELS[self.settings["target"]])
@@ -76,6 +113,19 @@ class LastOriginHelper(tk.Tk):
             value="전체" if not self.settings.get("auto_material") else
             data.AUTO_MATERIAL_LABELS.get(self.settings["auto_material"], "전체"))
 
+        saved_material = self.settings.get("auto_material") or ""
+        self._auto_sort_col = (saved_material
+                               if saved_material in viewmodel.AUTO_METRIC_KEYS else None)
+        self._auto_sort_desc = True
+        self._auto_rows = []
+        self._auto_display_rows = []
+        self._auto_sash_done = False
+
+        self._mfg_rows_data = []
+        self._mfg_sort_col = None
+        self._mfg_sort_desc = False
+        self._mfg_selected = None
+
         try:
             self.geometry(self.settings.get("geometry") or storage.DEFAULT_GEOMETRY)
         except tk.TclError:
@@ -83,11 +133,13 @@ class LastOriginHelper(tk.Tk):
         self.minsize(storage.MIN_WINDOW_WIDTH, storage.MIN_WINDOW_HEIGHT)
         self.attributes("-topmost", self.topmost_var.get())
 
+        self._apply_style()
         self.main_frame = ttk.Frame(self)
         self.main_frame.pack(fill="both", expand=True)
         self._build_top_bar()
+        self._build_update_banner()
         notebook = ttk.Notebook(self.main_frame)
-        notebook.pack(fill="both", expand=True, padx=6, pady=6)
+        notebook.pack(fill="both", expand=True, padx=8, pady=(6, 8))
         self.notebook = notebook
         self._build_capture_tab(notebook)
         self._build_search_tab(notebook)
@@ -103,21 +155,230 @@ class LastOriginHelper(tk.Tk):
         self.run_search()
         self.show_manufacturing()
         self.refresh_auto()
+        self._auto_update_after = self.after(1200, self._auto_check_update)
 
-    # ---------- 공통 ----------
+    # ---------- 공통 스타일 ----------
+    def _apply_style(self):
+        style = ttk.Style(self)
+        try:
+            if "clam" in style.theme_names():
+                style.theme_use("clam")
+        except tk.TclError:
+            pass
+        self.configure(bg=BG)
+        style.configure(".", background=BG, foreground=TEXT, font=FONT)
+        style.configure("TFrame", background=BG)
+        style.configure("Card.TFrame", background=CARD, relief="solid", borderwidth=1)
+        style.configure("Banner.TFrame", background=WARN_BG, relief="solid", borderwidth=1)
+        style.configure("TLabel", background=BG, foreground=TEXT, font=FONT)
+        style.configure("Muted.TLabel", background=BG, foreground=MUTED, font=FONT_SMALL)
+        style.configure("Head.TLabel", background=BG, foreground=ACCENT_DARK, font=FONT_HEAD)
+        style.configure("Card.TLabel", background=CARD, foreground=TEXT, font=FONT)
+        style.configure("CardMuted.TLabel", background=CARD, foreground=MUTED, font=FONT_SMALL)
+        style.configure("CardTitle.TLabel", background=CARD, foreground=ACCENT_DARK, font=FONT_MED)
+        style.configure("CardHint.TLabel", background=CARD, foreground=TEXT, font=FONT)
+        style.configure("Banner.TLabel", background=WARN_BG, foreground=WARN, font=FONT_BOLD)
+        style.configure("TLabelframe", background=BG, bordercolor=BORDER)
+        style.configure("TLabelframe.Label", background=BG, foreground=ACCENT_DARK, font=FONT_BOLD)
+        style.configure("TButton", font=FONT, padding=(10, 5))
+        style.configure("Small.TButton", font=FONT_SMALL, padding=(8, 3))
+        style.configure("Chip.TButton", font=FONT, padding=(10, 4),
+                        background="#FFFFFF", foreground=TEXT, bordercolor=BORDER)
+        style.map("Chip.TButton", background=[("active", ACCENT_SOFT)],
+                  foreground=[("active", ACCENT_DARK)])
+        style.configure("ChipOn.TButton", font=FONT_BOLD, padding=(10, 4),
+                        background=ACCENT, foreground="#FFFFFF", bordercolor=ACCENT)
+        style.map("ChipOn.TButton", background=[("active", ACCENT_DARK)],
+                  foreground=[("active", "#FFFFFF")])
+        style.configure("Accent.TButton", font=FONT_BTN, padding=(12, 6),
+                        background=ACCENT, foreground="#FFFFFF", bordercolor=ACCENT)
+        style.map("Accent.TButton",
+                  background=[("active", ACCENT_DARK), ("pressed", ACCENT_DARK),
+                              ("disabled", "#9BB0C4")],
+                  foreground=[("disabled", "#EFF4F9")])
+        style.configure("Main.TButton", font=FONT_MAIN_BTN, padding=(20, 12),
+                        background=ACCENT, foreground="#FFFFFF", bordercolor=ACCENT)
+        style.map("Main.TButton", background=[("active", ACCENT_DARK),
+                                              ("pressed", ACCENT_DARK)])
+        style.configure("TCombobox", padding=4, fieldbackground="#FFFFFF")
+        style.configure("TEntry", padding=4, fieldbackground="#FFFFFF")
+        style.configure("TCheckbutton", background=BG, foreground=TEXT, font=FONT)
+        style.map("TCheckbutton", background=[("active", BG)])
+        style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(2, 4, 2, 0))
+        style.configure("TNotebook.Tab", font=FONT_BOLD, padding=(14, 7),
+                        background="#DCE5EE", foreground=MUTED)
+        style.map("TNotebook.Tab", background=[("selected", CARD)],
+                  foreground=[("selected", ACCENT_DARK)])
+        style.configure("Treeview", font=FONT, rowheight=28, background=CARD,
+                        fieldbackground=CARD, foreground=TEXT, borderwidth=0)
+        style.configure("Treeview.Heading", font=FONT_BOLD, background="#DCE7F3",
+                        foreground=ACCENT_DARK, padding=(6, 7), relief="flat")
+        style.map("Treeview.Heading", background=[("active", "#C9DBEC")])
+        style.map("Treeview", background=[("selected", "#C8DDF0")],
+                  foreground=[("selected", TEXT)])
+        style.configure("Vertical.TScrollbar", background="#C6D2DE", troughcolor=BG,
+                        bordercolor=BG, arrowcolor=MUTED)
+        style.configure("Horizontal.TScrollbar", background="#C6D2DE", troughcolor=BG,
+                        bordercolor=BG, arrowcolor=MUTED)
+        self.option_add("*TCombobox*Listbox.font", FONT)
+        self.option_add("*Menu.font", FONT)
+
+    def _make_tree(self, parent, columns, height=8, hscroll=False):
+        holder = ttk.Frame(parent, style="Card.TFrame")
+        keys = [c[0] for c in columns]
+        tree = ttk.Treeview(holder, columns=keys, show="headings", height=height,
+                            selectmode="browse")
+        for key, title, width, anchor, stretch in columns:
+            tree.heading(key, text=title)
+            tree.column(key, width=width, minwidth=40, anchor=anchor,
+                        stretch=bool(stretch))
+        vsb = ttk.Scrollbar(holder, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=vsb.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        if hscroll:
+            hsb = ttk.Scrollbar(holder, orient="horizontal", command=tree.xview)
+            tree.configure(xscrollcommand=hsb.set)
+            hsb.grid(row=1, column=0, sticky="ew")
+        holder.rowconfigure(0, weight=1)
+        holder.columnconfigure(0, weight=1)
+        self._configure_tree_tags(tree)
+        return holder, tree
+
+    def _configure_tree_tags(self, tree):
+        tree.tag_configure("even", background=CARD, foreground=TEXT)
+        tree.tag_configure("odd", background=STRIPE, foreground=TEXT)
+        tree.tag_configure("top_even", background=TOP_EVEN, foreground=TOP_FG, font=FONT_BOLD)
+        tree.tag_configure("top_odd", background=TOP_ODD, foreground=TOP_FG, font=FONT_BOLD)
+        tree.tag_configure("base_even", background=BASE_EVEN, foreground=BASE_FG)
+        tree.tag_configure("base_odd", background=BASE_ODD, foreground=BASE_FG)
+        tree.tag_configure("group", background=ACCENT_SOFT, foreground=ACCENT_DARK,
+                           font=FONT_BOLD)
+
+    @staticmethod
+    def _row_tag(index, kind=""):
+        even = index % 2 == 0
+        if kind == "top":
+            return "top_even" if even else "top_odd"
+        if kind == "base":
+            return "base_even" if even else "base_odd"
+        if kind == "group":
+            return "group"
+        return "even" if even else "odd"
+
+    def _config_text_tags(self, widget):
+        widget.tag_configure("h2", font=FONT_HEAD, foreground=ACCENT_DARK,
+                             spacing1=8, spacing3=2)
+        widget.tag_configure("body", font=FONT, foreground=TEXT, spacing1=1, spacing3=1)
+        widget.tag_configure("key", font=FONT_BOLD, foreground=ACCENT)
+        widget.tag_configure("bullet", font=FONT, foreground=TEXT,
+                             lmargin1=12, lmargin2=24, spacing1=1, spacing3=1)
+        widget.tag_configure("dim", font=FONT_SMALL, foreground=MUTED)
+        widget.tag_configure("warn", font=FONT_BOLD, foreground=WARN, spacing1=2)
+        widget.tag_configure("sep", font=FONT_SMALL, foreground="#B8C4D0",
+                             spacing1=4, spacing3=4)
+
+    def _make_text(self, parent, height=8):
+        widget = tk.Text(parent, font=FONT, wrap="word", height=height, relief="flat",
+                         bg=CARD, fg=TEXT, padx=8, pady=6, highlightthickness=0,
+                         insertbackground=TEXT)
+        self._config_text_tags(widget)
+        widget.configure(state="disabled")
+        return widget
+
+    def _fill_styled(self, widget, paragraphs):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        for para in paragraphs or []:
+            if not para or (len(para) == 1 and not para[0][0]):
+                widget.insert("end", "\n", ("body",))
+                continue
+            for text, tag in para:
+                widget.insert("end", text, (tag,))
+            widget.insert("end", "\n", ("body",))
+        widget.configure(state="disabled")
+
+    def _wrap_label(self, label, pad=14):
+        def on_configure(event):
+            width = max(120, event.width - pad)
+            current = label.cget("wraplength")
+            try:
+                current = int(current)
+            except (TypeError, ValueError, tk.TclError):
+                current = 0
+            if abs(current - width) > 4:
+                label.configure(wraplength=width)
+
+        label.bind("<Configure>", on_configure)
+
+    def _install_placeholder(self, entry, var, text, normal_color=TEXT, placeholder_color=MUTED):
+        var.set(text)
+        try:
+            entry.configure(foreground=placeholder_color)
+        except tk.TclError:
+            pass
+
+        def on_focus_in(_event):
+            if var.get() == text:
+                var.set("")
+                entry.configure(foreground=normal_color)
+
+        def on_focus_out(_event):
+            if not var.get().strip():
+                var.set(text)
+                entry.configure(foreground=placeholder_color)
+
+        entry.bind("<FocusIn>", on_focus_in, add="+")
+        entry.bind("<FocusOut>", on_focus_out, add="+")
+
+    def _set_chip_state(self, buttons, active):
+        for key, btn in buttons.items():
+            btn.configure(style="ChipOn.TButton" if key == active else "Chip.TButton")
+
+    # ---------- 상단 바 ----------
     def _build_top_bar(self):
         bar = ttk.Frame(self.main_frame)
-        bar.pack(fill="x", padx=6, pady=(6, 0))
-        ttk.Label(bar, text=f"라스트 오리진 PC 헬퍼 v{__version__}", font=FONT_BOLD).pack(side="left")
+        bar.pack(fill="x", padx=10, pady=(8, 0))
+        ttk.Label(bar, text=f"라스트 오리진 PC 헬퍼 v{__version__}",
+                  style="Head.TLabel").pack(side="left")
         ttk.Label(
             bar,
             text=f"{data.DATA_DATE_LABEL} · 읽기 전용(조작 없음)",
-            font=FONT_SMALL, foreground="#666666",
-        ).pack(side="left", padx=8)
+            style="Muted.TLabel",
+        ).pack(side="left", padx=10)
         ttk.Checkbutton(
             bar, text="항상 위", variable=self.topmost_var,
             command=self._apply_topmost,
         ).pack(side="right")
+        self.update_button = ttk.Button(
+            bar, text="업데이트 확인", style="Small.TButton",
+            command=self._manual_check_update)
+        self.update_button.pack(side="right", padx=6)
+        self.usage_button = ttk.Button(
+            bar, text="? 사용법", style="Small.TButton",
+            command=self.show_usage)
+        self.usage_button.pack(side="right")
+
+    def _build_update_banner(self):
+        self.update_banner = ttk.Frame(self.main_frame, style="Banner.TFrame",
+                                       padding=(12, 7))
+        self.update_banner_label = ttk.Label(
+            self.update_banner, text="", style="Banner.TLabel")
+        self.update_banner_label.pack(side="left")
+        ttk.Button(self.update_banner, text="나중에", style="Small.TButton",
+                   command=self._hide_update_banner).pack(side="right")
+        self.update_banner_button = ttk.Button(
+            self.update_banner, text="지금 업데이트", style="Accent.TButton",
+            command=self._update_from_banner)
+        self.update_banner_button.pack(side="right", padx=6)
+
+    def _show_update_banner(self, check):
+        self.update_banner_label.configure(
+            text=f"🎉 {check.message}  —  지금 받아서 바꿀 수 있어.")
+        self.update_banner.pack(fill="x", padx=8, pady=(6, 0), before=self.notebook)
+
+    def _hide_update_banner(self):
+        self.update_banner.pack_forget()
 
     def _apply_topmost(self):
         if not self.mini_mode:
@@ -142,6 +403,7 @@ class LastOriginHelper(tk.Tk):
             "tab": tab_index,
             "auto_speed": self.auto_speed_var.get() if self.auto_speed_var.get() in ("x3", "x5") else "x3",
             "auto_material": AUTO_MATERIAL_LABEL_TO_KEY.get(self.auto_material_var.get(), ""),
+            "settings_version": storage.SETTINGS_VERSION,
         }
         try:
             storage.save_json(self.settings_file, self.settings)
@@ -156,18 +418,11 @@ class LastOriginHelper(tk.Tk):
         self.destroy()
 
     def _current_target(self):
-        return TARGET_LABEL_TO_CODE.get(self.target_var.get(), capture.TARGET_GAME)
-
-    def _fill_text(self, widget, lines):
-        widget.configure(state="normal")
-        widget.delete("1.0", "end")
-        for line in lines:
-            widget.insert("end", str(line) + "\n")
-        widget.configure(state="disabled")
+        return TARGET_LABEL_TO_CODE.get(self.target_var.get(), capture.TARGET_AUTO)
 
     # ---------- 탭 1: 인식 ----------
     def _build_capture_tab(self, notebook):
-        frame = ttk.Frame(notebook)
+        frame = ttk.Frame(notebook, padding=(12, 10))
         notebook.add(frame, text="📷 인식")
         self.capture_tab = frame
         self.capture_image = None
@@ -178,96 +433,112 @@ class LastOriginHelper(tk.Tk):
 
         ttk.Label(
             frame,
-            text="PC 게임 창·scrcpy 미러링 창·전체 화면을 캡처해 전투원·장비 이름이나 제조 시간(HH:MM)을 찾아줘. "
-                 "조작은 안 해, 읽기만 해.",
-            font=FONT, wraplength=610,
-        ).pack(anchor="w", padx=8, pady=(6, 2))
-        engines = ocr.available_engines()
-        engine_text = ("OCR: " + ", ".join(engines) if engines
-                       else "OCR: 쓸 수 있는 엔진 없음 — 수동 입력으로 찾아줘")
-        ttk.Label(
-            frame,
-            text=engine_text + " · 인식 정확도는 실제 게임 화면으로 맞춰야 해 (아직 미검수)",
-            font=FONT_SMALL, foreground="#666666", wraplength=610,
-        ).pack(anchor="w", padx=8)
+            text="화면을 읽어서 전투원·장비·제조 시간을 찾아줘. 조작 없이 읽기만 해 (읽기 전용).",
+            style="Muted.TLabel",
+        ).pack(anchor="w")
 
-        target_row = ttk.Frame(frame)
-        target_row.pack(fill="x", padx=8, pady=(4, 0))
-        ttk.Label(target_row, text="캡처 대상:", font=FONT).pack(side="left")
+        action = ttk.Frame(frame)
+        action.pack(fill="x", pady=(6, 2))
+        self.capture_action_row = action
+        self.capture_button = ttk.Button(action, text="📷 인식하기",
+                                         style="Main.TButton",
+                                         command=self._capture_and_ocr)
+        self.capture_button.pack(side="left")
+        ttk.Label(action, text="캡처 대상", style="Muted.TLabel").pack(side="left", padx=(16, 4))
         self.target_box = ttk.Combobox(
-            target_row, textvariable=self.target_var, values=TARGET_LABEL_LIST,
-            state="readonly", width=28)
-        self.target_box.pack(side="left", padx=4)
+            action, textvariable=self.target_var, values=TARGET_LABEL_LIST,
+            state="readonly", width=36)
+        self.target_box.pack(side="left")
         self.target_box.bind("<<ComboboxSelected>>", lambda _e: self.save_settings())
-        self.scrcpy_entry = ttk.Entry(target_row, textvariable=self.scrcpy_var, width=16)
-        self.scrcpy_entry.pack(side="left", padx=(8, 2))
-        ttk.Button(target_row, text="scrcpy 찾기", command=self._browse_scrcpy).pack(side="left")
-        ttk.Button(target_row, text="미러링 실행", command=self._run_scrcpy).pack(side="left", padx=2)
+        ttk.Button(action, text="미니 모드", style="Accent.TButton",
+                   command=self._enter_mini).pack(side="right")
+        ttk.Button(action, text="⚙ 고급", style="Small.TButton",
+                   command=self._toggle_advanced).pack(side="right", padx=6)
 
-        buttons = ttk.Frame(frame)
-        buttons.pack(fill="x", padx=8, pady=6)
-        ttk.Button(buttons, text="캡처", command=self._capture).pack(side="left", padx=2)
-        ttk.Button(buttons, text="이미지 열기", command=self._open_image).pack(side="left", padx=2)
-        ttk.Button(buttons, text="캡처 저장", command=self._save_capture).pack(side="left", padx=2)
-        ttk.Button(buttons, text="영역 초기화", command=self._clear_region).pack(side="left", padx=2)
-        ttk.Button(buttons, text="미니 모드", command=self._enter_mini).pack(side="right", padx=2)
+        # 고급 옵션 (기본 숨김)
+        adv = ttk.Frame(frame)
+        self.advanced_frame = adv
+        row_a = ttk.Frame(adv)
+        row_a.pack(fill="x", pady=(2, 2))
+        ttk.Label(row_a, text="scrcpy 경로", style="Muted.TLabel").pack(side="left", padx=(0, 4))
+        self.scrcpy_entry = ttk.Entry(row_a, textvariable=self.scrcpy_var, width=24)
+        self.scrcpy_entry.pack(side="left")
+        ttk.Button(row_a, text="scrcpy 찾기", style="Small.TButton",
+                   command=self._browse_scrcpy).pack(side="left", padx=(4, 2))
+        ttk.Button(row_a, text="미러링 실행", style="Small.TButton",
+                   command=self._run_scrcpy).pack(side="left", padx=2)
+        ttk.Checkbutton(row_a, text="최소화 시 ADB 직접 캡처",
+                        variable=self.adb_capture_var,
+                        command=self.save_settings).pack(side="left", padx=(10, 0))
+        row_b = ttk.Frame(adv)
+        row_b.pack(fill="x", pady=(0, 2))
+        ttk.Button(row_b, text="이미지 열기", style="Small.TButton",
+                   command=self._open_image).pack(side="left", padx=(0, 4))
+        ttk.Button(row_b, text="캡처 저장", style="Small.TButton",
+                   command=self._save_capture).pack(side="left", padx=4)
+        ttk.Button(row_b, text="영역 초기화", style="Small.TButton",
+                   command=self._clear_region).pack(side="left", padx=4)
+        ttk.Label(row_b, text="미리보기를 드래그하면 인식 영역을 좁힐 수 있어. "
+                              "작은 창은 OCR 전에 자동 확대해.",
+                  style="Muted.TLabel").pack(side="left", padx=8)
 
         self.capture_status = ttk.Label(frame, text="아직 캡처한 화면이 없어.",
-                                        font=FONT, wraplength=610)
-        self.capture_status.pack(anchor="w", padx=8)
+                                        style="Muted.TLabel")
+        self.capture_status.pack(anchor="w", pady=(4, 2))
+        self._wrap_label(self.capture_status)
 
-        self.preview_canvas = tk.Canvas(frame, height=200, bg="#222222", highlightthickness=1)
-        self.preview_canvas.pack(fill="x", padx=8, pady=6)
+        preview_holder = ttk.Frame(frame, style="Card.TFrame")
+        preview_holder.pack(fill="x", pady=(0, 4))
+        self.preview_canvas = tk.Canvas(preview_holder, height=150, bg="#222B35",
+                                        highlightthickness=0)
+        self.preview_canvas.pack(fill="x")
         self.preview_canvas.bind("<ButtonPress-1>", self._drag_begin)
         self.preview_canvas.bind("<B1-Motion>", self._drag_move)
         self.preview_canvas.bind("<ButtonRelease-1>", self._drag_end)
-        ttk.Label(
-            frame, text="미리보기에서 드래그하면 인식 영역을 좁힐 수 있어. 그냥 두면 전체를 읽어. "
-                        "작은 창은 OCR 전에 자동으로 2배 이상 부드럽게 확대해.",
-            font=FONT_SMALL, foreground="#666666", wraplength=610,
-        ).pack(anchor="w", padx=8)
 
-        opts_row = ttk.Frame(frame)
-        opts_row.pack(fill="x", padx=8, pady=(2, 2))
-        ttk.Checkbutton(
-            opts_row, text="최소화 시 ADB 직접 캡처", variable=self.adb_capture_var,
-            command=self.save_settings,
-        ).pack(side="left")
-        ttk.Label(opts_row, text="(scrcpy 미러링 창 전용 · ADB는 화면 읽기만 해)",
-                  font=FONT_SMALL, foreground="#666666").pack(side="left", padx=4)
-
-        row = ttk.Frame(frame)
-        row.pack(fill="x", padx=8, pady=4)
-        self.ocr_button = ttk.Button(row, text="인식해서 정보 찾기", command=self._run_ocr)
-        self.ocr_button.pack(side="left", padx=2)
-
-        manual = ttk.LabelFrame(frame, text="수동 입력 (OCR이 안 될 때 · 화면 문구를 그대로)")
-        manual.pack(fill="x", padx=8, pady=2)
-        manual_row = ttk.Frame(manual)
-        manual_row.pack(fill="x", padx=6, pady=4)
+        manual = ttk.Frame(frame)
+        manual.pack(fill="x", pady=(0, 6))
+        ttk.Label(manual, text="직접 입력", style="Muted.TLabel").pack(side="left", padx=(0, 6))
         self.manual_var = tk.StringVar()
-        entry = ttk.Entry(manual_row, textvariable=self.manual_var)
-        entry.pack(side="left", fill="x", expand=True)
-        entry.bind("<Return>", lambda _e: self._manual_rank())
-        ttk.Button(manual_row, text="찾기", command=self._manual_rank).pack(side="left", padx=4)
+        self.manual_entry = ttk.Entry(manual, textvariable=self.manual_var, font=FONT_ENTRY)
+        self.manual_entry.pack(side="left", fill="x", expand=True)
+        self.manual_entry.bind("<Return>", lambda _e: self._manual_rank())
+        self._install_placeholder(self.manual_entry, self.manual_var, MANUAL_PLACEHOLDER)
+        ttk.Button(manual, text="찾기", style="Small.TButton",
+                   command=self._manual_rank).pack(side="left", padx=(6, 0))
 
-        self.pick_label = ttk.Label(frame, text="", font=FONT_BIG, wraplength=610)
-        self.pick_label.pack(anchor="w", padx=8, pady=(6, 2))
-        self.capture_result = tk.Text(frame, font=FONT, wrap="word", height=10, padx=8, pady=6)
-        self.capture_result.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        self._fill_text(self.capture_result, [
+        card = ttk.Frame(frame, style="Card.TFrame", padding=(14, 10))
+        card.pack(fill="both", expand=True)
+        self.pick_label = ttk.Label(card, text="아직 인식한 결과가 없어 — 위의 [📷 인식하기]를 눌러줘.",
+                                    style="CardTitle.TLabel", font=FONT_BIG)
+        self.pick_label.pack(anchor="w")
+        self._wrap_label(self.pick_label)
+        self.result_summary_label = ttk.Label(
+            card, text="캡처한 화면에서 전투원·장비 이름이나 제조 시간(HH:MM)을 찾아 여기에 보여줘.",
+            style="CardHint.TLabel", justify="left")
+        self.result_summary_label.pack(anchor="w", pady=(2, 4))
+        self._wrap_label(self.result_summary_label)
+        self.capture_result = self._make_text(card, height=8)
+        self.capture_result.pack(fill="both", expand=True)
+        self._fill_styled(self.capture_result, viewmodel.styled_lines([
             "사용법:",
-            "1. 캡처 대상 고르기 — 'PC 게임 창 (Last Origin)' 또는 'scrcpy 미러링 창 (폰)'",
-            "2. 전투원/장비 목록·제조 화면에서 '캡처' → '인식해서 정보 찾기'",
-            "   scrcpy 창을 최소화했으면 '최소화 시 ADB 직접 캡처'로 폰 원본을 읽어(읽기 전용)",
-            "3. 제조 시간(예: 04:30)이 읽히면 그 시간에 나오는 전투원·장비 후보를 전부 보여줘",
-            "4. '미니 모드'로 작은 막대만 띄워둘 수 있어 (항상 위)",
-        ])
+            "1. 휴대폰과 연결(Phone Link) 창 또는 PC 게임 창을 띄워.",
+            "2. [📷 인식하기] 한 번 — 캡처하고 바로 찾아줘. (게임 조작 없음 · 읽기 전용)",
+            "3. 제조 시간(예: 04:30)이 읽히면 그 시간에 나오는 전투원·장비 후보를 전부 보여줘.",
+        ]))
+
+    def _toggle_advanced(self):
+        if self._advanced_visible:
+            self.advanced_frame.pack_forget()
+            self._advanced_visible = False
+        else:
+            self.advanced_frame.pack(fill="x", pady=(2, 0), after=self.capture_action_row)
+            self._advanced_visible = True
 
     def _set_capture_image(self, image, source_label):
         self.capture_image = image
         self.capture_region = None
-        preview, scale = image.scaled_to_fit(590, 200)
+        preview, scale = image.scaled_to_fit(760, 150)
         self.capture_scale = scale
         self._preview_photo = tk.PhotoImage(data=preview.to_ppm())
         canvas = self.preview_canvas
@@ -291,8 +562,14 @@ class LastOriginHelper(tk.Tk):
                 allow_adb=bool(self.adb_capture_var.get()))
         except (capture.CaptureError, imaging.ImageError, OSError, ValueError) as exc:
             self.capture_status.configure(text=str(exc))
-            return
+            return None
         self._set_capture_image(image, source_label)
+        return source_label
+
+    def _capture_and_ocr(self):
+        source = self._capture()
+        if source is not None and self.capture_image is not None:
+            self._run_ocr()
 
     def _open_image(self):
         path = filedialog.askopenfilename(
@@ -365,7 +642,7 @@ class LastOriginHelper(tk.Tk):
         image = self.capture_image
         if self.capture_region:
             image = image.crop(*self.capture_region)
-        self.ocr_button.configure(state="disabled")
+        self.capture_button.configure(state="disabled")
         status_label.configure(text="인식 중…")
         result_queue = queue.Queue()
 
@@ -390,15 +667,11 @@ class LastOriginHelper(tk.Tk):
             except queue.Empty:
                 self.after(100, poll)
                 return
-            self.ocr_button.configure(state="normal")
+            self.capture_button.configure(state="normal")
             if not ok:
                 self.capture_status.configure(text=payload)
                 self.mini_status.configure(text=payload)
-                self.pick_label.configure(text="인식 불가 (미확인)", foreground="#cf222e")
-                self._fill_text(self.capture_result, [
-                    payload, "",
-                    "수동 입력 칸에 화면의 전투원·장비 이름이나 제조 시간(HH:MM)을 그대로 적으면 바로 찾아줄게.",
-                ])
+                self._show_unknown(payload, payload)
                 return
             note = f" ({engine}{extra_note})"
             self.capture_status.configure(text=f"인식 완료{note}.")
@@ -408,10 +681,27 @@ class LastOriginHelper(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
         self.after(100, poll)
 
-    def _manual_rank(self):
+    def _show_unknown(self, headline, detail):
+        self.pick_label.configure(text="인식 불가 (미확인)", foreground=DANGER)
+        self.result_summary_label.configure(text=detail or "")
+        self._fill_styled(self.capture_result, viewmodel.styled_lines([
+            detail or "아무 글자도 못 읽었어.",
+            "",
+            "수동 입력 칸에 화면의 전투원·장비 이름이나 제조 시간(HH:MM)을 그대로 적으면 바로 찾아줄게.",
+        ]))
+
+    def _manual_text(self):
         text = self.manual_var.get().strip()
+        return "" if text == MANUAL_PLACEHOLDER else text
+
+    def _manual_rank(self):
+        text = self._manual_text()
         if not text:
             self.capture_status.configure(text="화면 문구를 먼저 적어줘.")
+            try:
+                self.manual_entry.focus_set()
+            except tk.TclError:
+                pass
             return
         self._show_result(text, ocr_text=None)
 
@@ -419,325 +709,644 @@ class LastOriginHelper(tk.Tk):
         result = advisor.advise(text)
         self._last_result = result
         ok = bool(result.get("pick"))
-        if ok:
-            self.pick_label.configure(text=result.get("headline", ""), foreground="#1a7f37")
-        else:
-            self.pick_label.configure(
-                text=result.get("headline") or "아는 내용을 못 찾았어 (미확인)",
-                foreground="#cf222e")
+        self.pick_label.configure(
+            text=result.get("headline") or ("아는 내용을 못 찾았어 (미확인)"),
+            foreground=OK if ok else DANGER)
+        self.result_summary_label.configure(text=result.get("summary") or "")
         self._update_mini_labels(result)
-        lines = [result.get("summary", ""), ""]
-        lines.extend(result.get("lines", []))
-        if ocr_text is not None:
-            lines.append("")
-            lines.append("[인식 원문]")
-            lines.append(ocr_text if ocr_text else "(아무 글자도 못 읽었어)")
-            lines.append("")
-            lines.append("원문이 실제 화면과 다르면 영역을 좁혀 다시 인식하거나, "
-                         "캡처를 저장해서 보내줘.")
-        self._fill_text(self.capture_result, lines)
+        self._fill_styled(self.capture_result, viewmodel.advisor_display(result, ocr_text))
 
     # ---------- 탭 2: 도감 ----------
     def _build_search_tab(self, notebook):
-        frame = ttk.Frame(notebook)
+        frame = ttk.Frame(notebook, padding=(12, 10))
         notebook.add(frame, text="🔎 도감")
         self.search_tab = frame
 
-        query_row = ttk.Frame(frame)
-        query_row.pack(fill="x", padx=8, pady=(8, 2))
-        ttk.Label(query_row, text="검색:", font=FONT).pack(side="left")
+        top = ttk.Frame(frame)
+        top.pack(fill="x")
+        ttk.Label(top, text="검색", style="Muted.TLabel").pack(side="left", padx=(0, 6))
         self.query_var = tk.StringVar()
-        entry = ttk.Entry(query_row, textvariable=self.query_var)
-        entry.pack(side="left", fill="x", expand=True, padx=4)
-        entry.bind("<KeyRelease>", lambda _e: self.run_search())
-        ttk.Button(query_row, text="검색", command=self.run_search).pack(side="left")
+        self.search_entry = ttk.Entry(top, textvariable=self.query_var, font=FONT_ENTRY)
+        self.search_entry.pack(side="left", fill="x", expand=True)
+        self.search_entry.bind("<KeyRelease>", lambda _e: self.run_search())
+        self._install_placeholder(self.search_entry, self.query_var, SEARCH_PLACEHOLDER)
 
         filter_row = ttk.Frame(frame)
-        filter_row.pack(fill="x", padx=8, pady=2)
-        ttk.Label(filter_row, text="종류:", font=FONT).pack(side="left")
+        filter_row.pack(fill="x", pady=(6, 2))
         self.kind_var = tk.StringVar(value=search.KIND_ALL)
-        kind_box = ttk.Combobox(filter_row, textvariable=self.kind_var,
-                                values=KIND_FILTERS, state="readonly", width=7)
-        kind_box.pack(side="left", padx=(2, 6))
-        kind_box.bind("<<ComboboxSelected>>", lambda _e: self.run_search())
-        ttk.Label(filter_row, text="등급:", font=FONT).pack(side="left")
+        self.kind_chip_buttons = {}
+        for kind in viewmodel.SEARCH_KIND_CHIPS:
+            btn = ttk.Button(filter_row, text=kind, style="Chip.TButton",
+                             command=lambda k=kind: self._set_kind(k))
+            btn.pack(side="left", padx=(0, 4))
+            self.kind_chip_buttons[kind] = btn
+        ttk.Label(filter_row, text="등급", style="Muted.TLabel").pack(side="left", padx=(10, 2))
         self.rarity_filter_var = tk.StringVar(value="전체")
         rarity_box = ttk.Combobox(filter_row, textvariable=self.rarity_filter_var,
-                                  values=RARITY_FILTERS, state="readonly", width=5)
-        rarity_box.pack(side="left", padx=(2, 6))
+                                  values=RARITY_FILTERS, state="readonly", width=4)
+        rarity_box.pack(side="left", padx=(0, 6))
         rarity_box.bind("<<ComboboxSelected>>", lambda _e: self.run_search())
-        ttk.Label(filter_row, text="유형:", font=FONT).pack(side="left")
+        ttk.Label(filter_row, text="유형", style="Muted.TLabel").pack(side="left", padx=(0, 2))
         self.type_filter_var = tk.StringVar(value="전체")
         type_box = ttk.Combobox(filter_row, textvariable=self.type_filter_var,
-                                values=UNIT_TYPE_FILTERS, state="readonly", width=6)
-        type_box.pack(side="left", padx=(2, 6))
+                                values=UNIT_TYPE_FILTERS, state="readonly", width=5)
+        type_box.pack(side="left", padx=(0, 6))
         type_box.bind("<<ComboboxSelected>>", lambda _e: self.run_search())
-        ttk.Label(filter_row, text="역할:", font=FONT).pack(side="left")
+        ttk.Label(filter_row, text="역할", style="Muted.TLabel").pack(side="left", padx=(0, 2))
         self.role_filter_var = tk.StringVar(value="전체")
         role_box = ttk.Combobox(filter_row, textvariable=self.role_filter_var,
-                                values=ROLE_FILTERS, state="readonly", width=6)
-        role_box.pack(side="left", padx=(2, 6))
+                                values=ROLE_FILTERS, state="readonly", width=5)
+        role_box.pack(side="left", padx=(0, 6))
         role_box.bind("<<ComboboxSelected>>", lambda _e: self.run_search())
-
-        filter_row2 = ttk.Frame(frame)
-        filter_row2.pack(fill="x", padx=8, pady=(0, 2))
-        ttk.Label(filter_row2, text="제조 시간:", font=FONT).pack(side="left")
+        ttk.Label(filter_row, text="제조시간", style="Muted.TLabel").pack(side="left", padx=(0, 2))
         self.time_filter_var = tk.StringVar()
-        time_entry = ttk.Entry(filter_row2, textvariable=self.time_filter_var, width=7)
-        time_entry.pack(side="left", padx=(2, 8))
+        time_entry = ttk.Entry(filter_row, textvariable=self.time_filter_var, width=6)
+        time_entry.pack(side="left", padx=(0, 6))
         time_entry.bind("<KeyRelease>", lambda _e: self.run_search())
-        ttk.Label(filter_row2, text="(예: 01:50)", font=FONT_SMALL,
-                  foreground="#666666").pack(side="left")
-        ttk.Label(filter_row2, text="  획득처:", font=FONT).pack(side="left")
+        ttk.Label(filter_row, text="획득처", style="Muted.TLabel").pack(side="left", padx=(0, 2))
         self.drop_filter_var = tk.StringVar()
-        drop_entry = ttk.Entry(filter_row2, textvariable=self.drop_filter_var)
-        drop_entry.pack(side="left", fill="x", expand=True, padx=(2, 4))
+        drop_entry = ttk.Entry(filter_row, textvariable=self.drop_filter_var)
+        drop_entry.pack(side="left", fill="x", expand=True, padx=(0, 2))
         drop_entry.bind("<KeyRelease>", lambda _e: self.run_search())
 
-        self.search_count_label = ttk.Label(frame, text="", font=FONT_SMALL,
-                                            foreground="#666666")
-        self.search_count_label.pack(anchor="w", padx=8)
+        self.search_count_label = ttk.Label(frame, text="", style="Muted.TLabel")
+        self.search_count_label.pack(anchor="w", pady=(2, 4))
 
-        self.search_list = tk.Listbox(frame, height=7, font=FONT, exportselection=False)
-        self.search_list.pack(fill="both", expand=True, padx=8, pady=2)
-        self.search_list.bind("<<ListboxSelect>>", self._show_search_detail)
+        holder, self.search_tree = self._make_tree(
+            frame, viewmodel.SEARCH_COLUMNS_UI, height=9)
+        holder.pack(fill="both", expand=True)
+        self.search_tree.bind("<<TreeviewSelect>>", self._show_search_detail)
         self.search_results = []
 
-        detail = ttk.LabelFrame(frame, text="상세")
-        detail.pack(fill="both", expand=True, padx=8, pady=(2, 8))
-        self.search_detail = tk.Text(detail, font=FONT, wrap="word", height=13,
-                                     padx=8, pady=6)
-        self.search_detail.pack(fill="both", expand=True, padx=4, pady=4)
-        self._fill_text(self.search_detail, [
-            "검색어를 입력하면 전투원·장비를 바로 찾아줘.",
+        detail_card = ttk.Frame(frame, style="Card.TFrame", padding=(14, 8))
+        detail_card.pack(fill="both", expand=True, pady=(6, 0))
+        self.search_detail = self._make_text(detail_card, height=9)
+        self.search_detail.pack(fill="both", expand=True)
+        self._fill_styled(self.search_detail, viewmodel.styled_lines([
+            "검색어를 입력하면 전투원·장비를 바로 찾아줘. 글자를 치면 즉시 걸러져.",
             "예: '라비아타', '02:00', '출력 강화', '빨칩', '중장형', '지고의 저녁 식사'",
-        ])
+        ]))
+        self._set_chip_state(self.kind_chip_buttons, search.KIND_ALL)
+
+    def _set_kind(self, kind):
+        self.kind_var.set(kind)
+        self._set_chip_state(self.kind_chip_buttons, kind)
+        self.run_search()
+
+    def _search_query(self):
+        text = self.query_var.get().strip()
+        return "" if text == SEARCH_PLACEHOLDER else text
 
     def run_search(self):
         def val(var):
             v = var.get()
             return "" if v == "전체" else v
         results = search.search_all(
-            self.query_var.get(),
+            self._search_query(),
             kind=self.kind_var.get(),
             rarity=val(self.rarity_filter_var),
             unit_type=val(self.type_filter_var),
             role=val(self.role_filter_var),
             craft_time=self.time_filter_var.get().strip(),
             drop=self.drop_filter_var.get().strip(),
+            limit=1000,
         )
         self.search_results = results
-        self.search_list.delete(0, "end")
-        for r in results:
-            self.search_list.insert("end", f"[{r['kind']}] {r['name']} — {r['sub']}")
-        self.search_count_label.configure(text=f"결과 {len(results)}개")
-        if results:
-            self.search_list.selection_set(0)
+        self.search_tree.delete(*self.search_tree.get_children())
+        for i, r in enumerate(results):
+            values = viewmodel.search_row(r)
+            self.search_tree.insert("", "end", iid=f"s{i}", values=values,
+                                    tags=(self._row_tag(i),))
+        self.search_count_label.configure(
+            text=f"결과 {len(results)}개 — 목록에서 고르면 아래에 상세가 보여")
+        children = self.search_tree.get_children()
+        if children:
+            self.search_tree.selection_set(children[0])
+            self.search_tree.focus(children[0])
             self._show_search_detail()
+        else:
+            self._fill_styled(self.search_detail, viewmodel.styled_lines([
+                "검색 결과가 없어. 다른 이름·제조 시간(01:50)·획득처로 찾아봐.",
+            ]))
 
     def _show_search_detail(self, _event=None):
-        sel = self.search_list.curselection()
-        if not sel or sel[0] >= len(self.search_results):
+        sel = self.search_tree.selection()
+        if not sel:
             return
-        result = self.search_results[sel[0]]
-        lines = search.detail_text(result)
-        self._fill_text(self.search_detail, lines)
+        try:
+            index = int(str(sel[0]).lstrip("s"))
+        except ValueError:
+            return
+        if index < 0 or index >= len(self.search_results):
+            return
+        result = self.search_results[index]
+        self._fill_styled(self.search_detail,
+                          viewmodel.styled_lines(search.detail_text(result)))
 
     # ---------- 탭 3: 제조식 ----------
     def _build_manufacturing_tab(self, notebook):
-        frame = ttk.Frame(notebook)
+        frame = ttk.Frame(notebook, padding=(12, 10))
         notebook.add(frame, text="🏭 제조식")
         self.mfg_tab = frame
 
-        top = ttk.Frame(frame)
-        top.pack(fill="x", padx=8, pady=(8, 2))
-        ttk.Label(top, text="섹션:", font=FONT).pack(side="left")
-        self.mfg_section_var = tk.StringVar(value=MFG_SECTIONS[0])
-        box = ttk.Combobox(top, textvariable=self.mfg_section_var, values=MFG_SECTIONS,
-                           state="readonly", width=12)
-        box.pack(side="left", padx=4)
-        box.bind("<<ComboboxSelected>>", lambda _e: self.show_manufacturing())
-        ttk.Label(top, text="자원 순서: 부품 / 영양 / 전력", font=FONT_BOLD).pack(side="left", padx=12)
+        self.mfg_banner = ttk.Label(frame, text=viewmodel.MFG_BANNER,
+                                    style="Banner.TLabel", padding=(10, 6),
+                                    background=WARN_BG, foreground=WARN,
+                                    font=FONT_BOLD, anchor="w")
+        self.mfg_banner.pack(fill="x", pady=(0, 6))
 
-        self.mfg_text = tk.Text(frame, font=FONT, wrap="word", height=20, padx=8, pady=6)
-        self.mfg_text.pack(fill="both", expand=True, padx=8, pady=(2, 8))
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=(0, 4))
+        self.mfg_section_var = tk.StringVar(value="all")
+        self.mfg_chip_buttons = {}
+        for key, label in viewmodel.MFG_SECTION_FILTERS:
+            btn = ttk.Button(row, text=label, style="Chip.TButton",
+                             command=lambda k=key: self._set_mfg_section(k))
+            btn.pack(side="left", padx=(0, 4))
+            self.mfg_chip_buttons[key] = btn
+        self.mfg_heading_label = ttk.Label(row, text="", style="Muted.TLabel")
+        self.mfg_heading_label.pack(side="left", padx=10)
+        self._set_chip_state(self.mfg_chip_buttons, "all")
+
+        holder, self.mfg_tree = self._make_tree(
+            frame, viewmodel.MFG_COLUMNS_UI, height=14)
+        holder.pack(fill="both", expand=True)
+        for key in viewmodel.MFG_COLUMN_KEYS:
+            self.mfg_tree.heading(key, command=lambda c=key: self._sort_mfg(c))
+        self.mfg_tree.bind("<<TreeviewSelect>>", self._on_mfg_select)
+
+        detail = ttk.Frame(frame, style="Card.TFrame", padding=(12, 8))
+        detail.pack(fill="x", pady=(6, 0))
+        self.mfg_copy_button = ttk.Button(detail, text="📋 자원 비율 복사",
+                                          style="Accent.TButton",
+                                          command=self._copy_mfg_ratio, state="disabled")
+        self.mfg_copy_button.pack(side="right", padx=(8, 0))
+        self.mfg_detail_label = ttk.Label(detail, text=viewmodel.MFG_DETAIL_HINT,
+                                          style="CardHint.TLabel", justify="left")
+        self.mfg_detail_label.pack(side="left", fill="x", expand=True)
+        self._wrap_label(self.mfg_detail_label)
+        self.mfg_copy_status = ttk.Label(detail, text="", style="CardMuted.TLabel",
+                                          foreground=TEAL)
+        self.mfg_copy_status.pack(side="right", padx=(8, 0))
+
+    def _set_mfg_section(self, section):
+        self.mfg_section_var.set(section)
+        self._set_chip_state(self.mfg_chip_buttons, section)
+        self._mfg_sort_col = None
+        self._mfg_sort_desc = False
+        self.show_manufacturing()
 
     def show_manufacturing(self):
-        section = MFG_SECTION_KEYS.get(self.mfg_section_var.get(), "normal")
+        section = self.mfg_section_var.get()
+        if section not in ("all", "normal", "special", "equipment"):
+            section = "all"
         mfg = data.MANUFACTURING
-        sec = mfg.get(section) or {}
-        lines = ["⚠ " + (mfg.get("disclaimer") or ""), ""]
-        lines.append(f"■ {sec.get('title', '')}")
-        if sec.get("min_per_slot") is not None:
-            lines.append(f"  자원 한 칸 범위: {sec['min_per_slot']} ~ {sec['max_per_slot']}")
-        lines.append(f"  표기: 부품 / 영양 / 전력")
-        lines.append("")
-        lines.append("[제조식]")
-        for r in sec.get("recipes") or []:
-            nutrition = r.get("nutrition", 0)
-            if r.get("nutrient_split"):
-                nut_text = "/".join(str(x) for x in r["nutrient_split"]) + f" (합 {nutrition})"
-            else:
-                nut_text = str(nutrition)
-            module = f" · 고급 모듈 {r['module']}개" if r.get("module") else ""
-            target = f" · 목표: {r['target']}" if r.get("target") else ""
-            lines.append(f"  · {r.get('name', '')}: {r.get('parts', 0)} / {nut_text} / {r.get('power', 0)}{module}{target}")
-            if r.get("note"):
-                lines.append(f"      {r['note']}")
-        notes = sec.get("notes") or []
-        if notes:
-            lines.append("")
-            lines.append("[확률·조건 메모]")
-            for n in notes:
-                lines.append(f"  · {n}")
-        if sec.get("max_recipes"):
-            mx = sec["max_recipes"]
-            lines.append("")
-            lines.append("[확률 최대식] " + (mx.get("note") or ""))
-            lines.append("  " + mx.get("source_url", ""))
-            lines.append("  유형     역할   부품 / 영양 / 전력")
-            for row in mx.get("rows") or []:
-                lines.append(f"  {row['type']} {row['role']}  {row['parts']} / {row['nutrition']} / {row['power']}")
-        if section == "equipment":
-            lines.append("")
-            lines.append("[장비 제조 참고]")
-            lines.append("  · 칩·OS·보조장비는 각 장비의 '제조 시간'이 따로 있고(00:05~), 제조식은 확률 저격식이다.")
-            lines.append("  · 도감 탭에서 제조 시간이나 '획득처'로 찾아볼 수 있어.")
-        lines.append("")
-        lines.append("[출처]")
-        for src in mfg.get("sources") or []:
-            lines.append(f"  · {src.get('name', '')} — {src.get('url', '')}")
-            if src.get("note"):
-                lines.append(f"      {src['note']}")
-        self._fill_text(self.mfg_text, lines)
+        rows = viewmodel.mfg_rows(mfg, section)
+        if self._mfg_sort_col:
+            rows = viewmodel.sort_mfg_rows(rows, self._mfg_sort_col, self._mfg_sort_desc)
+        self._mfg_rows_data = rows
+        self._mfg_selected = None
+        self.mfg_tree.delete(*self.mfg_tree.get_children())
+        for i, row in enumerate(rows):
+            kind = "group" if row.get("group") else ""
+            self.mfg_tree.insert("", "end", iid=f"m{i}",
+                                 values=viewmodel.mfg_row_values(row),
+                                 tags=(self._row_tag(i, kind),))
+        self.mfg_heading_label.configure(text=viewmodel.mfg_heading(mfg, section))
+        for key, title, *_rest in viewmodel.MFG_COLUMNS_UI:
+            mark = ""
+            if self._mfg_sort_col == key:
+                mark = "  ▼" if self._mfg_sort_desc else "  ▲"
+            self.mfg_tree.heading(key, text=title + mark)
+        self.mfg_detail_label.configure(text=viewmodel.MFG_DETAIL_HINT)
+        self.mfg_copy_button.configure(state="disabled")
+        self.mfg_copy_status.configure(text="")
+        if rows:
+            self.mfg_tree.selection_set("m0")
+            self.mfg_tree.focus("m0")
+            self._on_mfg_select()
+
+    def _on_mfg_select(self, _event=None):
+        sel = self.mfg_tree.selection()
+        if not sel:
+            return
+        try:
+            index = int(str(sel[0]).lstrip("m"))
+        except ValueError:
+            return
+        if index < 0 or index >= len(self._mfg_rows_data):
+            return
+        row = self._mfg_rows_data[index]
+        self._mfg_selected = row
+        self.mfg_detail_label.configure(text=row.get("detail") or row.get("name") or "")
+        self.mfg_copy_button.configure(state="normal" if row.get("copy") else "disabled")
+
+    def _sort_mfg(self, col):
+        if self._mfg_sort_col == col:
+            self._mfg_sort_desc = not self._mfg_sort_desc
+        else:
+            self._mfg_sort_col = col
+            self._mfg_sort_desc = False
+        self.show_manufacturing()
+
+    def _copy_mfg_ratio(self):
+        row = self._mfg_selected
+        text = (row or {}).get("copy") or ""
+        if not text:
+            self.mfg_copy_status.configure(text="복사할 자원 비율이 없어")
+            return
+        copied = False
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.update_idletasks()
+            copied = True
+        except tk.TclError:
+            copied = False
+        if copied:
+            self.mfg_copy_status.configure(text=f"복사됨: {text}", foreground=TEAL)
+        else:
+            self.mfg_copy_status.configure(text="클립보드 복사 실패", foreground=DANGER)
 
     # ---------- 탭 4: 자율전투 ----------
     def _build_auto_tab(self, notebook):
-        frame = ttk.Frame(notebook)
+        frame = ttk.Frame(notebook, padding=(12, 10))
         notebook.add(frame, text="⚡ 자율전투")
         self.auto_tab = frame
 
-        top = ttk.Frame(frame)
-        top.pack(fill="x", padx=8, pady=(8, 2))
-        ttk.Label(top, text="내 배속:", font=FONT).pack(side="left")
-        speed_box = ttk.Combobox(top, textvariable=self.auto_speed_var, values=AUTO_SPEED_FILTERS,
-                                 state="readonly", width=6)
-        speed_box.pack(side="left", padx=(2, 10))
-        speed_box.bind("<<ComboboxSelected>>", lambda _e: self._on_auto_change())
-        ttk.Label(top, text="필요한 재료:", font=FONT).pack(side="left")
-        mat_box = ttk.Combobox(top, textvariable=self.auto_material_var,
-                               values=AUTO_MATERIAL_CHOICES, state="readonly", width=24)
-        mat_box.pack(side="left", padx=4)
-        mat_box.bind("<<ComboboxSelected>>", lambda _e: self._on_auto_change())
-        ttk.Button(top, text="새로고침", command=self.refresh_auto).pack(side="left", padx=6)
+        row1 = ttk.Frame(frame)
+        row1.pack(fill="x")
+        ttk.Label(row1, text="배속 추천", style="Muted.TLabel").pack(side="left", padx=(0, 6))
+        self.auto_speed_buttons = {}
+        for sp in viewmodel.AUTO_SPEEDS:
+            btn = ttk.Button(row1, text=f"{sp} 추천", style="Chip.TButton",
+                             command=lambda s=sp: self._set_auto_speed(s))
+            btn.pack(side="left", padx=(0, 4))
+            self.auto_speed_buttons[sp] = btn
+        ttk.Button(row1, text="🔄 새로고침", style="Small.TButton",
+                   command=self.refresh_auto).pack(side="right")
 
-        ttk.Label(
-            frame,
-            text="2025 자율 전투 가이드(아카라이브)와 2026-12 뉴비공략에서 확인된 스테이지·배속 메모야. "
-                 "지수는 100이 시간당 기준 수급량인 상대 지표고, 패치로 달라졌을 수 있어.",
-            font=FONT_SMALL, foreground="#666666", wraplength=610,
-        ).pack(anchor="w", padx=8)
+        row2 = ttk.Frame(frame)
+        row2.pack(fill="x", pady=(5, 4))
+        ttk.Label(row2, text="재료", style="Muted.TLabel").pack(side="left", padx=(0, 6))
+        self.auto_mat_buttons = {}
+        for key, label in viewmodel.AUTO_QUICK_MATERIALS:
+            btn = ttk.Button(row2, text=label, style="Chip.TButton",
+                             command=lambda k=key: self._set_auto_material(k))
+            btn.pack(side="left", padx=(0, 4))
+            self.auto_mat_buttons[key] = btn
+        self.auto_mat_box = ttk.Combobox(
+            row2, textvariable=self.auto_material_var,
+            values=AUTO_MATERIAL_CHOICES, state="readonly", width=14)
+        self.auto_mat_box.pack(side="right")
+        self.auto_mat_box.bind("<<ComboboxSelected>>", lambda _e: self._on_auto_change())
+        ttk.Label(row2, text="다른 재료", style="Muted.TLabel").pack(side="right", padx=(8, 4))
 
-        self.auto_text = tk.Text(frame, font=FONT, wrap="word", height=22, padx=8, pady=6)
-        self.auto_text.pack(fill="both", expand=True, padx=8, pady=(2, 8))
+        card = ttk.Frame(frame, style="Card.TFrame", padding=(14, 8))
+        card.pack(fill="x", pady=(0, 6))
+        self.auto_summary_label = ttk.Label(card, text="", style="CardTitle.TLabel")
+        self.auto_summary_label.pack(anchor="w")
+        self._wrap_label(self.auto_summary_label)
+        self.auto_summary_sub = ttk.Label(card, text="", style="CardHint.TLabel",
+                                          justify="left")
+        self.auto_summary_sub.pack(anchor="w", pady=(2, 0))
+        self._wrap_label(self.auto_summary_sub)
+
+        paned = ttk.Panedwindow(frame, orient="vertical")
+        paned.pack(fill="both", expand=True)
+        self.auto_paned = paned
+        top_pane = ttk.Frame(paned)
+        bottom_pane = ttk.Frame(paned)
+        paned.add(top_pane, weight=3)
+        paned.add(bottom_pane, weight=1)
+        paned.bind("<Configure>", self._maybe_init_auto_sash)
+
+        holder, self.auto_tree = self._make_tree(
+            top_pane, viewmodel.AUTO_COLUMNS_UI, height=9, hscroll=True)
+        holder.pack(fill="both", expand=True)
+        for col in viewmodel.AUTO_COLUMN_KEYS:
+            self.auto_tree.heading(col, command=lambda c=col: self._sort_auto_by(c))
+        self.auto_tree.bind("<<TreeviewSelect>>", self._on_auto_select)
+
+        detail = ttk.Frame(top_pane, style="Card.TFrame", padding=(12, 7))
+        detail.pack(fill="x", pady=(6, 0))
+        self.auto_detail_label = ttk.Label(detail, text=viewmodel.AUTO_DETAIL_HINT,
+                                           style="CardHint.TLabel", justify="left")
+        self.auto_detail_label.pack(fill="x")
+        self._wrap_label(self.auto_detail_label)
+
+        sub = ttk.Notebook(bottom_pane)
+        self.auto_sub_notebook = sub
+        sub.pack(fill="both", expand=True, pady=(6, 0))
+
+        combo_tab = ttk.Frame(sub, padding=(6, 6))
+        sub.add(combo_tab, text="🧩 거지런 조합")
+        combo_holder, self.auto_combo_tree = self._make_tree(
+            combo_tab,
+            [("combo", "조합", 180, "w", True),
+             ("ratio", "비율", 60, "center", False),
+             ("main", "주요 지수", 560, "w", True)],
+            height=4, hscroll=True)
+        combo_holder.pack(fill="both", expand=True)
+
+        jeol_tab = ttk.Frame(sub, padding=(6, 6))
+        sub.add(jeol_tab, text="📈 쫄작 경로")
+        jeol_holder, self.auto_jeoljak_tree = self._make_tree(
+            jeol_tab,
+            [("combo", "조합", 120, "w", False),
+             ("stage", "스테이지", 240, "w", True),
+             ("note", "비고", 460, "w", True)],
+            height=4, hscroll=True)
+        jeol_holder.pack(fill="both", expand=True)
+
+        notes_tab = ttk.Frame(sub, padding=(4, 4))
+        sub.add(notes_tab, text="📌 가이드 메모")
+        self.auto_notes_text = self._make_text(notes_tab, height=5)
+        self.auto_notes_text.pack(fill="both", expand=True)
+
+        self.auto_detail_label.configure(text=viewmodel.AUTO_DETAIL_HINT)
+
+    def _maybe_init_auto_sash(self, event=None):
+        if self._auto_sash_done:
+            return
+        try:
+            height = self.auto_paned.winfo_height()
+        except tk.TclError:
+            return
+        if height < 240:
+            return
+        self._auto_sash_done = True
+        try:
+            self.auto_paned.sashpos(0, max(220, int(height * 0.56)))
+        except tk.TclError:
+            self._auto_sash_done = False
 
     def _on_auto_change(self):
+        mat_key = AUTO_MATERIAL_LABEL_TO_KEY.get(self.auto_material_var.get(), "")
+        self._auto_sort_col = mat_key if mat_key in viewmodel.AUTO_METRIC_KEYS else None
+        self._auto_sort_desc = True
         self.save_settings()
+        self.refresh_auto()
+        if mat_key == "jeoljak":
+            self.auto_sub_notebook.select(1)
+
+    def _set_auto_speed(self, speed):
+        if speed not in viewmodel.AUTO_SPEEDS:
+            return
+        self.auto_speed_var.set(speed)
+        self.save_settings()
+        self.refresh_auto()
+
+    def _set_auto_material(self, key):
+        label = "전체" if not key else data.AUTO_MATERIAL_LABELS.get(key, "전체")
+        self.auto_material_var.set(label)
+        self._auto_sort_col = key if key in viewmodel.AUTO_METRIC_KEYS else None
+        self._auto_sort_desc = True
+        self.save_settings()
+        self.refresh_auto()
+        if key == "jeoljak":
+            self.auto_sub_notebook.select(1)
+        elif key:
+            self.auto_sub_notebook.select(0)
+
+    def _sort_auto_by(self, col):
+        if self._auto_sort_col == col:
+            self._auto_sort_desc = not self._auto_sort_desc
+        else:
+            self._auto_sort_col = col
+            self._auto_sort_desc = col not in ("stage", "speed")
         self.refresh_auto()
 
     def refresh_auto(self):
         auto = data.AUTONOMOUS
-        speed = self.auto_speed_var.get()
+        speed = self.auto_speed_var.get() if self.auto_speed_var.get() in viewmodel.AUTO_SPEEDS else "x3"
         mat_key = AUTO_MATERIAL_LABEL_TO_KEY.get(self.auto_material_var.get(), "")
-        mat_label = data.AUTO_MATERIAL_LABELS.get(mat_key, "전체")
-        lines = []
-        lines.append(f"■ 내 설정: 배속 {speed} · 재료 {mat_label}")
-        lines.append("")
+        self._auto_rows = list(auto.get("stage_index_rows") or [])
+        if self._auto_sort_col not in viewmodel.AUTO_COLUMN_KEYS:
+            self._auto_sort_col = None
+        rows = viewmodel.sort_auto_rows(self._auto_rows, self._auto_sort_col,
+                                        self._auto_sort_desc)
+        self._auto_display_rows = rows
 
-        lines.append("[배속별 베이스]")
-        for sp in ("x3", "x5"):
-            mark = " ← 내 배속" if sp == speed else ""
-            lines.append(f"  {sp}: {' + '.join(auto.get('base_by_speed', {}).get(sp, []))}{mark}")
-        lines.append("  " + (auto.get("base_note") or ""))
-        lines.append("  ※ " + (auto.get("veronica_note") or ""))
-        lines.append("")
-
-        rows = auto.get("stage_index_rows") or []
-        if mat_key == "jeoljak":
-            jj = auto.get("jeoljak") or {}
-            lines.append("■ 쫄작 경험치 메모")
-            for s in jj.get("summary") or []:
-                lines.append("  · " + s)
-            lines.append("  스테이지: " + ", ".join(jj.get("stages") or []))
-            lines.append("  " + (jj.get("newbie_route") or ""))
-            lines.append("  " + (jj.get("note") or ""))
-        elif mat_key:
-            # 선택한 재료의 지수가 높은 순
-            ranked = []
-            for row in rows:
-                idx = row.get("index") or {}
-                if mat_key in idx and idx[mat_key] is not None:
-                    ranked.append((idx[mat_key], row))
-            ranked.sort(key=lambda pair: (-pair[0], pair[1].get("stage", "")))
-            lines.append(f"■ '{mat_label}' 효율 순 (지수 100 기준: {data.AUTO_IDX100.get(mat_key, '?')}/시간)")
-            lines.append(f"  {'스테이지':<18}{'배속':<6}{'초':<5}{'지수':<6}다른 주요 지수")
-            for idx_val, row in ranked:
-                idx = row.get("index") or {}
-                others = ", ".join(
-                    f"{data.AUTO_MATERIAL_LABELS.get(k, k)} {v}"
-                    for k, v in idx.items() if k != mat_key and v >= 120
-                )
-                sec = row.get("seconds")
-                lines.append(f"  {row['stage']:<18}{row.get('speed', ''):<6}{str(sec) if sec else '-':<5}{idx_val:<6}{others}")
-            if not ranked:
-                lines.append("  이 재료 지수가 있는 스테이지가 데이터에 없어 (미확인).")
-        else:
-            lines.append("■ 전체 스테이지 지수 (부영전 평균 / 회로 / 빨칩 / 파칩 / 일반 부품·모듈 / 고급 부품·모듈 / 특수 모듈 / 합금 / 씨앗)")
-            lines.append(f"  {'스테이지':<18}{'배속':<6}{'초':<5}지수")
-            for row in rows:
-                idx = row.get("index") or {}
-                pieces = ", ".join(
-                    f"{data.AUTO_MATERIAL_LABELS.get(k, k)} {v}" for k, v in idx.items()
-                )
-                sec = row.get("seconds")
-                lines.append(f"  {row['stage']:<18}{row.get('speed', ''):<6}{str(sec) if sec else '-':<5}{pieces}")
-        lines.append("")
-        lines.append("■ 거지런 조합 예시 (비율은 가이드 원문 그대로)")
-        for combo in auto.get("beggar_combos") or []:
-            idx = combo.get("index") or {}
-            if mat_key and mat_key != "jeoljak":
-                if mat_key not in idx:
-                    continue
-                shown = f"{mat_label} {idx[mat_key]}"
+        self.auto_tree.delete(*self.auto_tree.get_children())
+        top_pos = (viewmodel.top_positions(rows, self._auto_sort_col)
+                   if self._auto_sort_col in viewmodel.AUTO_METRIC_KEYS else set())
+        base_names = viewmodel.base_stage_names(auto, speed)
+        for i, row in enumerate(rows):
+            if i in top_pos:
+                kind = "top"
+            elif viewmodel.stage_in_base(row.get("stage", ""), base_names):
+                kind = "base"
             else:
-                shown = ", ".join(f"{data.AUTO_MATERIAL_LABELS.get(k, k)} {v}" for k, v in idx.items())
-            lines.append(f"  · {combo.get('combo', '')} ({combo.get('ratio', '')}) — {shown}")
-        lines.append("")
-        lines.append("※ " + (auto.get("craft_caveat") or ""))
-        lines.append("출처: " + (auto.get("source_url") or "") + " · " + (auto.get("newbie_url") or ""))
-        lines.append(auto.get("unverified") or "")
-        self._fill_text(self.auto_text, lines)
+                kind = ""
+            self.auto_tree.insert("", "end", iid=f"a{i}",
+                                  values=viewmodel.auto_row_values(row),
+                                  tags=(self._row_tag(i, kind),))
+        for key, title, *_rest in viewmodel.AUTO_COLUMNS_UI:
+            mark = ""
+            if self._auto_sort_col == key:
+                mark = "  ▼" if self._auto_sort_desc else "  ▲"
+            self.auto_tree.heading(key, text=title + mark)
+
+        summary = viewmodel.auto_summary(auto, speed, mat_key)
+        self.auto_summary_label.configure(text=summary["line1"])
+        self.auto_summary_sub.configure(text=summary["line2"])
+        self.auto_detail_label.configure(text=viewmodel.AUTO_DETAIL_HINT)
+
+        combos = viewmodel.beggar_combo_rows(auto, mat_key)
+        self.auto_combo_tree.delete(*self.auto_combo_tree.get_children())
+        combo_top = (viewmodel.combo_top_positions(combos)
+                     if mat_key in viewmodel.AUTO_METRIC_KEYS else set())
+        for i, combo in enumerate(combos):
+            kind = "top" if i in combo_top else ""
+            self.auto_combo_tree.insert(
+                "", "end", iid=f"c{i}",
+                values=(combo["combo"], combo["ratio"], combo["main"]),
+                tags=(self._row_tag(i, kind),))
+
+        jeol = viewmodel.jeoljak_rows(auto)
+        self.auto_jeoljak_tree.delete(*self.auto_jeoljak_tree.get_children())
+        for i, row in enumerate(jeol):
+            self.auto_jeoljak_tree.insert(
+                "", "end", iid=f"j{i}",
+                values=(row["combo"], row["stage"], row["note"]),
+                tags=(self._row_tag(i),))
+
+        self._fill_styled(self.auto_notes_text, viewmodel.auto_notes_display(auto))
+        self._set_chip_state(self.auto_speed_buttons, speed)
+        self._set_chip_state(self.auto_mat_buttons, mat_key)
+
+    def _on_auto_select(self, _event=None):
+        sel = self.auto_tree.selection()
+        if not sel:
+            return
+        try:
+            index = int(str(sel[0]).lstrip("a"))
+        except ValueError:
+            return
+        if index < 0 or index >= len(self._auto_display_rows):
+            return
+        speed = self.auto_speed_var.get() if self.auto_speed_var.get() in viewmodel.AUTO_SPEEDS else "x3"
+        self.auto_detail_label.configure(
+            text=viewmodel.stage_detail(self._auto_display_rows[index],
+                                        data.AUTONOMOUS, speed))
+
+    # ---------- 사용법 팝업 ----------
+    def show_usage(self):
+        if self._usage_win is not None:
+            try:
+                if self._usage_win.winfo_exists():
+                    self._usage_win.deiconify()
+                    self._usage_win.lift()
+                    self._usage_win.focus_set()
+                    return self._usage_win
+            except tk.TclError:
+                pass
+        win = tk.Toplevel(self)
+        win.title(viewmodel.USAGE_TITLE)
+        win.configure(bg=BG)
+        win.transient(self)
+        win.geometry("640x660")
+        win.minsize(520, 480)
+        self._usage_win = win
+
+        outer = ttk.Frame(win, padding=(18, 14))
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text="라스트 오리진 PC 헬퍼 사용법", font=FONT_BIG,
+                  foreground=ACCENT_DARK, background=BG).pack(anchor="w")
+        ttk.Label(outer, text="화면을 읽기만 하는 도우미야. 30초면 익혀.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(2, 10))
+
+        body = ttk.Frame(outer, style="Card.TFrame", padding=(16, 10))
+        body.pack(fill="both", expand=True)
+        labels = []
+        for heading, lines in viewmodel.USAGE_SECTIONS:
+            head = ttk.Label(body, text=heading, font=FONT_HEAD,
+                             foreground=ACCENT_DARK, background=CARD)
+            head.pack(anchor="w", pady=(10, 2))
+            labels.append(head)
+            for line in lines:
+                label = ttk.Label(body, text=line, font=FONT, foreground=TEXT,
+                                  background=CARD, justify="left", wraplength=560)
+                label.pack(anchor="w", padx=(8, 0), pady=1)
+                labels.append(label)
+        win._usage_labels = labels
+
+        ttk.Button(outer, text="닫기", style="Accent.TButton",
+                   command=win.destroy).pack(anchor="e", pady=(12, 0))
+        win.bind("<Escape>", lambda _e: win.destroy())
+        return win
+
+    # ---------- 자동 업데이트 ----------
+    def _auto_check_update(self):
+        if self._update_checking:
+            return
+        self._start_update_check(manual=False)
+
+    def _manual_check_update(self):
+        if self._update_checking:
+            return
+        self._start_update_check(manual=True)
+
+    def _start_update_check(self, manual=False):
+        self._update_checking = True
+        if manual:
+            self.update_button.configure(state="disabled")
+        result_queue = queue.Queue()
+
+        def work():
+            try:
+                result_queue.put(updater.check_for_update())
+            except Exception as exc:  # updater 는 예외를 삼키지만 한 번 더 막는다
+                result_queue.put(updater.UpdateCheck("error", message=f"업데이트 확인 실패: {exc}"))
+
+        def poll():
+            try:
+                check = result_queue.get_nowait()
+            except queue.Empty:
+                self.after(120, poll)
+                return
+            self._update_checking = False
+            if manual:
+                self.update_button.configure(state="normal")
+            self._handle_update_check(check, manual=manual)
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(120, poll)
+
+    def _handle_update_check(self, check, manual=False):
+        if check is None:
+            return
+        if check.status == "update" and check.release is not None:
+            self._pending_release = check.release
+            self._show_update_banner(check)
+            if manual:
+                if messagebox.askyesno(
+                        "업데이트", f"{check.message}\n\n지금 업데이트할까?", parent=self):
+                    self._start_update(check.release)
+            return
+        if not manual:
+            return  # 자동 확인은 새 버전이 있을 때만 조용히 알린다
+        if check.status == "latest":
+            messagebox.showinfo("업데이트 확인", check.message, parent=self)
+        else:
+            messagebox.showinfo("업데이트 확인",
+                                check.message or "업데이트를 확인하지 못했어.", parent=self)
+
+    def _update_from_banner(self):
+        if self._pending_release is not None:
+            self._start_update(self._pending_release)
+
+    def _start_update(self, release):
+        if release is None:
+            return
+        if not updater.is_frozen():
+            messagebox.showinfo(
+                "업데이트",
+                "자동 업데이트는 EXE로 실행할 때만 돼.\n브라우저로 릴리스 페이지를 열게.",
+                parent=self)
+            updater.open_release_page(release.html_url)
+            return
+        try:
+            updater.apply_update(release)
+        except updater.UpdateError as exc:
+            messagebox.showwarning("업데이트 실패", f"{exc}\n\n릴리스 페이지를 열게.",
+                                   parent=self)
+            updater.open_release_page(release.html_url)
+            return
+        except Exception as exc:
+            messagebox.showwarning(
+                "업데이트 실패",
+                f"업데이트 중 문제가 생겼어: {exc}\n\n릴리스 페이지를 열게.", parent=self)
+            updater.open_release_page(release.html_url)
+            return
+        messagebox.showinfo("업데이트", "새 버전을 받았어. 앱을 닫고 새 버전으로 바꿀게.",
+                            parent=self)
+        self._on_close()
 
     # ---------- 미니 모드 ----------
     def _build_mini_bar(self):
         self.mini_frame = ttk.Frame(self)
         top = ttk.Frame(self.mini_frame)
-        top.pack(fill="x", padx=6, pady=(6, 2))
-        ttk.Label(top, text="라스트오리진 헬퍼 미니", font=FONT_BOLD).pack(side="left")
-        ttk.Button(top, text="펼치기", command=self._exit_mini).pack(side="right")
-        ttk.Button(top, text="인식", command=self._mini_recognize).pack(side="right", padx=4)
+        top.pack(fill="x", padx=8, pady=(8, 2))
+        ttk.Label(top, text=f"라스트 오리진 헬퍼 v{__version__} 미니",
+                  style="Head.TLabel").pack(side="left")
+        ttk.Button(top, text="펼치기", style="Small.TButton",
+                   command=self._exit_mini).pack(side="right")
+        ttk.Button(top, text="인식", style="Accent.TButton",
+                   command=self._mini_recognize).pack(side="right", padx=4)
         self.mini_pick = ttk.Label(
             self.mini_frame, text="핵심 결과: 아직 없음",
             font=("맑은 고딕", 12, "bold"), wraplength=420)
-        self.mini_pick.pack(anchor="w", padx=6)
+        self.mini_pick.pack(anchor="w", padx=8)
         self.mini_reason = ttk.Label(
             self.mini_frame, text="인식 버튼을 누르면 화면을 읽어줘.",
-            font=("맑은 고딕", 9), foreground="#666666", wraplength=420)
-        self.mini_reason.pack(anchor="w", padx=6, pady=(0, 2))
+            font=("맑은 고딕", 9), foreground=MUTED, wraplength=420)
+        self.mini_reason.pack(anchor="w", padx=8, pady=(0, 2))
         self.mini_status = ttk.Label(
             self.mini_frame, text="", font=FONT_SMALL,
-            foreground="#1a7f37", wraplength=420)
-        self.mini_status.pack(anchor="w", padx=6, pady=(0, 6))
+            foreground=OK, wraplength=420)
+        self.mini_status.pack(anchor="w", padx=8, pady=(0, 8))
 
     def _update_mini_labels(self, result):
         if not hasattr(self, "mini_pick"):
@@ -745,12 +1354,12 @@ class LastOriginHelper(tk.Tk):
         pick = result.get("pick") if isinstance(result, dict) else None
         if pick:
             self.mini_pick.configure(text=result.get("headline") or f"{pick.get('name', '')}",
-                                     foreground="#1a7f37")
+                                     foreground=OK)
             self.mini_reason.configure(text=result.get("summary") or "")
         else:
             self.mini_pick.configure(
                 text=(result.get("headline") if isinstance(result, dict) else None)
-                or "아는 내용을 못 찾았어 (미확인)", foreground="#cf222e")
+                or "아는 내용을 못 찾았어 (미확인)", foreground=DANGER)
             self.mini_reason.configure(
                 text=(result.get("summary") or result.get("note") or "") if isinstance(result, dict) else "")
 
@@ -762,9 +1371,9 @@ class LastOriginHelper(tk.Tk):
         self.mini_frame.pack(fill="both", expand=True)
         self.mini_mode = True
         self.attributes("-topmost", True)
-        self.minsize(360, 110)
+        self.minsize(360, 120)
         try:
-            self.geometry("460x160")
+            self.geometry("460x170")
         except tk.TclError:
             pass
         if self._last_result:
@@ -832,6 +1441,10 @@ class LastOriginHelper(tk.Tk):
 
 def main():
     capture.set_dpi_awareness()
+    try:
+        updater.cleanup_stale_update_dirs()
+    except Exception:
+        pass
     app = LastOriginHelper()
     app.mainloop()
 

@@ -53,21 +53,41 @@ class StorageTest(unittest.TestCase):
         cfg = storage.normalize_settings({"target": "bad", "auto_speed": "x9",
                                           "auto_material": "nope", "tab": 99,
                                           "adb_capture": False})
-        self.assertEqual(cfg["target"], "game")
+        self.assertEqual(cfg["target"], "auto")
         self.assertEqual(cfg["auto_speed"], "x3")
         self.assertEqual(cfg["auto_material"], "")
         self.assertEqual(cfg["tab"], 0)
         self.assertFalse(cfg["adb_capture"])
         self.assertTrue(cfg["topmost"])
+        self.assertEqual(cfg["settings_version"], storage.SETTINGS_VERSION)
         cfg2 = storage.normalize_settings({"auto_speed": "x5", "auto_material": "red_chip",
                                            "geometry": "700x800+10+10"})
         self.assertEqual(cfg2["auto_speed"], "x5")
         self.assertEqual(cfg2["auto_material"], "red_chip")
         self.assertEqual(cfg2["geometry"], "700x800+10+10")
 
+    def test_old_default_game_target_migrates_to_auto(self):
+        # v0.1.0 설정(settings_version 없음)의 기본값 'game' → 새 기본 'auto'
+        old = storage.normalize_settings({"target": "game"})
+        self.assertEqual(old["target"], "auto")
+        # v0.1.0 에서 직접 고른 다른 대상은 그대로 둔다
+        self.assertEqual(storage.normalize_settings({"target": "scrcpy"})["target"], "scrcpy")
+        self.assertEqual(storage.normalize_settings({"target": "full"})["target"], "full")
+        # 새 버전에서 저장한 'game' 은 유지
+        kept = storage.normalize_settings({"target": "game",
+                                           "settings_version": storage.SETTINGS_VERSION})
+        self.assertEqual(kept["target"], "game")
+
+    def test_new_targets_accepted(self):
+        for target in ("auto", "phone_link", "game", "scrcpy", "full"):
+            cfg = storage.normalize_settings({"target": target,
+                                              "settings_version": storage.SETTINGS_VERSION})
+            self.assertEqual(cfg["target"], target)
+
     def test_geometry_sanitize(self):
-        self.assertEqual(storage.sanitize_geometry("500x600"), "500x600")
+        self.assertEqual(storage.sanitize_geometry("600x650"), "600x650")
         self.assertEqual(storage.sanitize_geometry("300x200"), storage.DEFAULT_GEOMETRY)
+        self.assertEqual(storage.sanitize_geometry("500x600"), storage.DEFAULT_GEOMETRY)
         self.assertEqual(storage.sanitize_geometry("junk"), storage.DEFAULT_GEOMETRY)
         self.assertEqual(storage.sanitize_geometry(None), storage.DEFAULT_GEOMETRY)
 

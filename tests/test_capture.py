@@ -69,6 +69,50 @@ class WindowPickTest(unittest.TestCase):
         self.assertIsNone(capture.pick_game_window_info([]))
         self.assertIsNone(capture.pick_mirror_window_info([(1, "메모장", "Notepad", 100, 100, False)]))
 
+    def test_phone_link_title_variants(self):
+        for title in ("휴대폰과 연결", "Phone Link", "Link to Windows", "SM-S942N - 휴대폰과 연결"):
+            self.assertTrue(capture.is_phone_link_title(title), title)
+        for title in ("Last Origin", "메모장", "scrcpy - 라스트오리진 미러링", ""):
+            self.assertFalse(capture.is_phone_link_title(title), title)
+
+    def test_phone_link_window_pick(self):
+        windows = [
+            (1, "Last Origin", "UnityWndClass", 1920, 1080, False),
+            (2, "휴대폰과 연결", "ApplicationFrameWindow", 900, 800, False),
+            (3, "Chrome", "Chrome_WidgetWin_1", 1200, 900, False),
+        ]
+        info = capture.pick_target_window_info(windows, capture.TARGET_PHONE_LINK)
+        self.assertEqual(info["hwnd"], 2)
+        self.assertEqual(capture.pick_game_window_info(windows)["hwnd"], 1)
+
+    def test_phone_link_english_and_browser_excluded(self):
+        windows = [
+            (1, "Phone Link - Chrome", "Chrome_WidgetWin_1", 1200, 900, False),
+            (2, "Phone Link", "WinUIDesktopWin32WindowClass", 800, 700, False),
+        ]
+        info = capture.pick_phone_link_window_info(windows)
+        self.assertEqual(info["hwnd"], 2)
+        self.assertIsNone(capture.pick_phone_link_window_info([
+            (1, "Phone Link - Edge", "Chrome_WidgetWin_1", 1200, 900, False),
+        ]))
+        self.assertIsNone(capture.pick_phone_link_window_info([
+            (1, "라스트 오리진 PC 헬퍼 v0.1.1", "TkTopLevel", 1000, 800, False),
+            (2, "scrcpy - 라스트오리진 미러링", "SDL_app", 400, 800, False),
+        ]))
+
+    def test_phone_link_iconic_prefers_restored(self):
+        windows = [
+            (1, "휴대폰과 연결", "ApplicationFrameWindow", 900, 800, True),
+            (2, "휴대폰과 연결", "ApplicationFrameWindow", 600, 500, False),
+        ]
+        info = capture.pick_phone_link_window_info(windows)
+        self.assertEqual(info["hwnd"], 2)
+        self.assertFalse(info["iconic"])
+
+    def test_phone_link_is_not_game_window(self):
+        windows = [(1, "Last Origin - 휴대폰과 연결", "ApplicationFrameWindow", 900, 800, False)]
+        self.assertIsNone(capture.pick_game_window_info(windows))
+
 
 class CaptureTargetTest(unittest.TestCase):
     def test_full_target(self):
@@ -100,6 +144,68 @@ class CaptureTargetTest(unittest.TestCase):
 
     def test_legacy_target_steam_alias(self):
         self.assertEqual(capture.TARGET_STEAM, capture.TARGET_GAME)
+
+    def test_phone_link_target(self):
+        img = fake_image()
+        out, label = capture.capture_target(capture.TARGET_PHONE_LINK,
+                                            phone_link_capture=lambda: img)
+        self.assertIs(out, img)
+        self.assertEqual(label, "휴대폰과 연결 창")
+        self.assertIn("휴대폰과 연결", capture.TARGET_LABELS[capture.TARGET_PHONE_LINK])
+        self.assertIn("Phone Link", capture.TARGET_LABELS[capture.TARGET_PHONE_LINK])
+
+    def test_phone_link_target_propagates_error(self):
+        def boom():
+            raise capture.CaptureError("휴대폰과 연결 창을 못 찾았어.")
+        with self.assertRaises(capture.CaptureError):
+            capture.capture_target(capture.TARGET_PHONE_LINK, phone_link_capture=boom)
+
+    def test_auto_target_prefers_game_then_phone_link(self):
+        img = fake_image()
+        out, label = capture.capture_target(
+            capture.TARGET_AUTO, game_capture=lambda: img,
+            phone_link_capture=lambda: (_ for _ in ()).throw(AssertionError("should not")))
+        self.assertIs(out, img)
+        self.assertEqual(label, "PC 게임 창")
+        out2, label2 = capture.capture_target(
+            capture.TARGET_AUTO,
+            game_capture=lambda: (_ for _ in ()).throw(capture.CaptureError("no game")),
+            phone_link_capture=lambda: img)
+        self.assertIs(out2, img)
+        self.assertEqual(label2, "휴대폰과 연결 창")
+
+    def test_auto_target_falls_through_to_full_screen(self):
+        img = fake_image()
+        out, label = capture.capture_target(
+            capture.TARGET_AUTO,
+            game_capture=lambda: (_ for _ in ()).throw(capture.CaptureError("no game")),
+            phone_link_capture=lambda: (_ for _ in ()).throw(capture.CaptureError("no link")),
+            windows=[], mirror_capture=lambda: (_ for _ in ()).throw(capture.CaptureError("no mirror")),
+            adb_capture=lambda p: (_ for _ in ()).throw(capture.CaptureError("no adb")),
+            find_adb=lambda p: "", full_capture=lambda: img)
+        self.assertIs(out, img)
+        self.assertEqual(label, "전체 화면")
+
+    def test_auto_target_all_fail_gives_guidance(self):
+        def fail(msg):
+            def inner(*_a, **_k):
+                raise capture.CaptureError(msg)
+            return inner
+        with self.assertRaises(capture.CaptureError) as ctx:
+            capture.capture_target(
+                capture.TARGET_AUTO, game_capture=fail("게임 없음"),
+                phone_link_capture=fail("연결 없음"), windows=[],
+                mirror_capture=fail("미러링 없음"), adb_capture=fail("adb 없음"),
+                find_adb=lambda p: "", full_capture=fail("전체 실패"))
+        message = str(ctx.exception)
+        self.assertIn("캡처할 창을 못 찾았어", message)
+        self.assertIn("휴대폰과 연결", message)
+        self.assertIn("전체 실패", message)
+
+    def test_target_labels_include_new_targets(self):
+        self.assertIn("자동 탐지", capture.TARGET_LABELS[capture.TARGET_AUTO])
+        self.assertEqual(capture.TARGET_AUTO, "auto")
+        self.assertEqual(capture.TARGET_PHONE_LINK, "phone_link")
 
 
 class AdbTest(unittest.TestCase):

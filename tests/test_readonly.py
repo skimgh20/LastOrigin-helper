@@ -83,13 +83,20 @@ class ReadOnlyAstTest(unittest.TestCase):
                     self.assertNotIn(name, FORBIDDEN_IMPORTS, f"{path}: {name}")
 
     def test_no_personal_information_hardcoded(self):
-        """개인정보(이름·전화번호·깃허브 계정)를 패키지 코드에 심지 않는다."""
-        needles = ("관형", "2715-2364", "leegwanhyeong", "skimgh20")
+        """개인정보(이름·전화번호·개인 계정 핸들)를 패키지 코드에 심지 않는다.
+
+        updater.py 의 공개 저장소 주소(skimgh20/LastOrigin-helper)는
+        업데이트 확인에 꼭 필요한 공개 저장소 이름이라 여기서는 제외한다.
+        """
+        needles = ("관형", "2715-2364", "leegwanhyeong")
         for path in _package_files():
             with open(path, encoding="utf-8") as f:
                 source = f.read()
             for needle in needles:
                 self.assertNotIn(needle, source, f"{path}: '{needle}'")
+        with open(os.path.join(PKG, "updater.py"), encoding="utf-8") as f:
+            updater_source = f.read()
+        self.assertIn("skimgh20/LastOrigin-helper", updater_source)
 
     def test_no_secret_values(self):
         for path in _package_files():

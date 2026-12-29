@@ -77,6 +77,8 @@ def load_json(path, default):
 
 
 AUTO_SPEEDS = ("x3", "x5")
+SETTINGS_VERSION = 2
+TARGETS = ("auto", "phone_link", "game", "scrcpy", "full")
 AUTO_MATERIALS = ("", "resources", "circuit", "red_chip", "blue_chip",
                   "normal_parts", "normal_module", "advanced_parts",
                   "advanced_module", "special_module", "alloy", "gene_seed",
@@ -86,9 +88,13 @@ AUTO_MATERIALS = ("", "resources", "circuit", "red_chip", "blue_chip",
 def normalize_settings(raw):
     """설정 dict를 앱이 기대하는 모양으로 정리한다."""
     raw = raw if isinstance(raw, dict) else {}
+    version = raw.get("settings_version") if isinstance(raw.get("settings_version"), int) else 1
     target = raw.get("target")
-    if target not in ("game", "scrcpy", "full"):
-        target = "game"
+    if target not in TARGETS:
+        target = "auto"
+    elif version < SETTINGS_VERSION and target == "game":
+        # v0.1.0의 기본값 'game'은 새 기본값 '자동 탐지'로 옮긴다(저장된 값이 옛 기본값뿐이라서).
+        target = "auto"
     speed = raw.get("auto_speed") if raw.get("auto_speed") in AUTO_SPEEDS else "x3"
     material = raw.get("auto_material") if raw.get("auto_material") in AUTO_MATERIALS else ""
     tab = raw.get("tab") if isinstance(raw.get("tab"), int) and 0 <= raw.get("tab") <= 9 else 0
@@ -101,13 +107,14 @@ def normalize_settings(raw):
         "tab": tab,
         "auto_speed": speed,
         "auto_material": material,
+        "settings_version": SETTINGS_VERSION,
     }
 
 
 _GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+[+-]\d+)?$")
-DEFAULT_GEOMETRY = "660x780"
-MIN_WINDOW_WIDTH = 480
-MIN_WINDOW_HEIGHT = 540
+DEFAULT_GEOMETRY = "1000x840"
+MIN_WINDOW_WIDTH = 560
+MIN_WINDOW_HEIGHT = 560
 
 
 def sanitize_geometry(value, default=DEFAULT_GEOMETRY):

@@ -1,10 +1,11 @@
-"""화면 캡처 — PC 게임 창(Last Origin)·scrcpy 미러링 창·전체 화면·ADB 직접 캡처.
+"""화면 캡처 — PC 게임 창·휴대폰과 연결(Phone Link)·scrcpy 미러링 창·전체 화면·ADB 직접 캡처.
 
 읽기 전용만 한다.
 - 창 찾아 픽셀을 읽어올 뿐, 게임 조작·입력(키보드/마우스/ADB input)을 하지 않는다.
 - scrcpy는 ``--no-control``으로만 실행한다.
 - ADB는 ``exec-out screencap -p``(화면 읽기) 명령만 허용한다. 그 외 인자는 거부한다.
 - Windows가 아닌 환경에서는 CaptureError로 솔직히 안내한다.
+- '자동 탐지'는 게임 창 → 휴대폰과 연결 창 → scrcpy 미러링 → 전체 화면 순으로 시도한다.
 """
 
 import os
@@ -24,11 +25,18 @@ TITLE_HINTS = ("scrcpy", "라스트오리진 미러링")
 GAME_TITLE_HINTS = ("last origin", "lastorigin", "라스트오리진", "라스트 오리진", "lastorigin.exe")
 # scrcpy 기본 창 제목은 기기의 제품 모델명(예: SM-S942N)이다.
 MODEL_RE = re.compile(r"[A-Z]{2}-[A-Z0-9]{4,}")
+# '휴대폰과 연결'(Phone Link / Link to Windows) 창 제목 힌트(소문자 비교).
+# 라스트 오리진이 USB 디버깅 보안 차단에 걸려 scrcpy 대신 Phone Link 로 미러링할 때 쓴다.
+PHONE_LINK_TITLE_HINTS = ("휴대폰과 연결", "phone link", "link to windows", "폰 링크")
 
+TARGET_AUTO = "auto"
+TARGET_PHONE_LINK = "phone_link"
 TARGET_GAME = "game"
 TARGET_SCRCPY = "scrcpy"
 TARGET_FULL = "full"
 TARGET_LABELS = {
+    TARGET_AUTO: "자동 탐지 (게임 → 휴대폰과 연결 → scrcpy → 전체)",
+    TARGET_PHONE_LINK: "휴대폰과 연결 창 (Phone Link)",
     TARGET_GAME: "PC 게임 창 (Last Origin)",
     TARGET_SCRCPY: "scrcpy 미러링 창 (폰)",
     TARGET_FULL: "전체 화면 (주 모니터)",
@@ -56,7 +64,18 @@ def is_game_title(title):
     # scrcpy 미러링 창 제목에도 게임 이름이 들어가므로 미러링 창은 게임 창으로 보지 않는다.
     if "scrcpy" in text or "미러링" in text:
         return False
+    # 휴대폰과 연결 창은 게임 창이 아니다.
+    if is_phone_link_title(text):
+        return False
     return any(hint in text for hint in GAME_TITLE_HINTS)
+
+
+def is_phone_link_title(title):
+    """제목이 '휴대폰과 연결'(Phone Link / Link to Windows) 창인지."""
+    text = (title or "").strip().lower()
+    if not text:
+        return False
+    return any(hint in text for hint in PHONE_LINK_TITLE_HINTS)
 
 
 class CaptureError(Exception):
@@ -144,8 +163,20 @@ def pick_game_window_info(windows):
     return _best_window_info(infos)
 
 
+def pick_phone_link_window_info(windows):
+    """'휴대폰과 연결'(Phone Link) 창 정보 dict. 없으면 None."""
+    infos = [_window_info(w) for w in windows]
+    infos = [i for i in infos
+             if _not_system_window(i) and is_phone_link_title(i["title"])]
+    if not infos:
+        return None
+    return _best_window_info(infos)
+
+
 def pick_target_window_info(windows, target):
-    """대상(steam/scrcpy/full)에 맞는 창 정보. full이면 None."""
+    """대상(auto/phone_link/game/scrcpy/full)에 맞는 창 정보. full이면 None."""
+    if target == TARGET_PHONE_LINK:
+        return pick_phone_link_window_info(windows)
     if target == TARGET_GAME:
         return pick_game_window_info(windows)
     if target == TARGET_SCRCPY:
@@ -415,6 +446,15 @@ def capture_game_window():
         "scrcpy 미러링 창을 대상으로 골라줘.")
 
 
+def capture_phone_link_window():
+    """'휴대폰과 연결'(Phone Link) 창 캡처."""
+    info = pick_phone_link_window_info(list_windows())
+    return _capture_window_by_info(
+        info, "휴대폰과 연결",
+        "'휴대폰과 연결'(Phone Link) 창을 못 찾았어. PC에서 휴대폰과 연결 앱의 폰 화면을 "
+        "띄워 두거나, 캡처 대상을 직접 골라줘.")
+
+
 def capture_mirror_window():
     """scrcpy 미러링 창 캡처."""
     info = pick_mirror_window_info(list_windows())
@@ -613,17 +653,60 @@ def capture_mirror_smart(scrcpy_path="", allow_adb=True, windows=None,
     raise window_error
 
 
-def capture_target(target=TARGET_GAME, scrcpy_path="", allow_adb=True,
+def capture_auto(game_capture=None, phone_link_capture=None, scrcpy_path="",
+                 allow_adb=True, windows=None, mirror_capture=None,
+                 adb_capture=None, find_adb=None, full_capture=None):
+    """자동 탐지: 게임 창 → 휴대폰과 연결 창 → scrcpy 미러링 → 전체 화면 순."""
+    errors = []
+    game_capture = game_capture or capture_game_window
+    phone_link_capture = phone_link_capture or capture_phone_link_window
+    try:
+        return game_capture(), "PC 게임 창"
+    except CaptureError as exc:
+        errors.append(f"PC 게임 창: {exc}")
+    try:
+        return phone_link_capture(), "휴대폰과 연결 창"
+    except CaptureError as exc:
+        errors.append(f"휴대폰과 연결 창: {exc}")
+    try:
+        image, label = capture_mirror_smart(
+            scrcpy_path, allow_adb=allow_adb, windows=windows,
+            window_capture=mirror_capture, adb_capture=adb_capture,
+            find_adb=find_adb)
+        return image, label
+    except CaptureError as exc:
+        errors.append(f"미러링 창: {exc}")
+    try:
+        full_capture = full_capture or capture_full_screen
+        return full_capture(), "전체 화면"
+    except CaptureError as exc:
+        errors.append(f"전체 화면: {exc}")
+    raise CaptureError(
+        "캡처할 창을 못 찾았어. 게임 창이나 휴대폰과 연결 창을 띄우거나, "
+        "캡처 대상을 직접 골라줘. (" + " / ".join(errors) + ")")
+
+
+def capture_target(target=TARGET_AUTO, scrcpy_path="", allow_adb=True,
                    windows=None, game_capture=None, mirror_capture=None,
-                   adb_capture=None, find_adb=None, full_capture=None):
-    """대상(스팀 창 / scrcpy 미러링 / 전체 화면)에 맞게 캡처. (PixelImage, 라벨)."""
+                   adb_capture=None, find_adb=None, full_capture=None,
+                   phone_link_capture=None):
+    """대상(자동 / 휴대폰과 연결 / 게임 창 / scrcpy 미러링 / 전체 화면) 캡처. (PixelImage, 라벨)."""
     if target == TARGET_FULL:
         full_capture = full_capture or capture_full_screen
         return full_capture(), "전체 화면"
+    if target == TARGET_PHONE_LINK:
+        phone_link_capture = phone_link_capture or capture_phone_link_window
+        return phone_link_capture(), "휴대폰과 연결 창"
     if target == TARGET_SCRCPY:
         return capture_mirror_smart(
             scrcpy_path, allow_adb=allow_adb, windows=windows,
             window_capture=mirror_capture, adb_capture=adb_capture, find_adb=find_adb)
+    if target == TARGET_AUTO:
+        return capture_auto(
+            game_capture=game_capture, phone_link_capture=phone_link_capture,
+            scrcpy_path=scrcpy_path, allow_adb=allow_adb, windows=windows,
+            mirror_capture=mirror_capture, adb_capture=adb_capture,
+            find_adb=find_adb, full_capture=full_capture)
     game_capture = game_capture or capture_game_window
     image = game_capture()
     return image, "PC 게임 창"
