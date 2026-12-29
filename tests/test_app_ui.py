@@ -381,19 +381,35 @@ class AppUiTest(unittest.TestCase):
     def test_guide_tab_cards_and_filter_chips(self):
         try:
             self.app._set_guide_section("all")
-            self.assertEqual(len(self.app.guide_cards_frame.winfo_children()), 5)
+            self.assertEqual(len(self.app.guide_cards_frame.winfo_children()), 7)
             self.assertEqual(tuple(self.app.guide_chip_buttons.keys()),
-                             ("all", "start", "return", "auto", "faq", "mid"))
-            self.assertEqual(self.app.guide_heading_label.cget("text"), "전체 · 섹션 5/5")
+                             ("all", "start", "alltime", "catchup", "return", "auto", "faq", "mid"))
+            self.assertEqual(self.app.guide_heading_label.cget("text"), "전체 · 섹션 7/7")
             self.app._set_guide_section("faq")
             self.assertEqual(len(self.app.guide_cards_frame.winfo_children()), 1)
-            self.assertEqual(self.app.guide_heading_label.cget("text"), "FAQ · 섹션 1/5")
+            self.assertEqual(self.app.guide_heading_label.cget("text"), "FAQ · 섹션 1/7")
             self.app._set_guide_section("mid")
             self.assertEqual(len(self.app.guide_cards_frame.winfo_children()), 1)
             self.assertEqual(self.app.guide_heading_label.cget("text"),
-                             "중반목표 · 섹션 1/5")
+                             "중반목표 · 섹션 1/7")
+            self.app._set_guide_section("alltime")
+            cards = self.app.guide_cards_frame.winfo_children()
+            self.assertEqual(len(cards), 1)
+            self.assertEqual(self.app.guide_heading_label.cget("text"),
+                             "올타임 · 섹션 1/7")
+            self.assertEqual(self._guide_source_button_count(cards[0]), 6)
         finally:
             self.app._set_guide_section("all")
+
+    def _guide_source_button_count(self, widget):
+        count = 0
+        for child in widget.winfo_children():
+            if isinstance(child, app_module.ttk.Button):
+                if str(child.cget("text")).startswith("출처 열기"):
+                    count += 1
+                    continue
+            count += self._guide_source_button_count(child)
+        return count
 
     def test_guide_checklist_toggle_saves_and_clears(self):
         try:

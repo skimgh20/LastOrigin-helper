@@ -1443,13 +1443,16 @@ class LastOriginHelper(tk.Tk):
         if sources:
             src_row = ttk.Frame(card, style="CardInner.TFrame")
             src_row.pack(fill="x", pady=(8, 0))
-            for src in sources:
+            # 출처 버튼이 여러 개(6개)여도 카드 밖으로 넘치지 않게 두 열로 줄바꿈한다.
+            src_row.columnconfigure(0, weight=1)
+            src_row.columnconfigure(1, weight=1)
+            for idx, src in enumerate(sources):
                 btn = ttk.Button(
                     src_row,
                     text=f"출처 열기 — {src.get('short') or src.get('name', '')}",
                     style="Small.TButton",
                     command=lambda u=src.get("url", ""): self._open_guide_source(u))
-                btn.pack(side="left", padx=(0, 6))
+                btn.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 6), pady=1)
         return card
 
     def _open_guide_source(self, url):

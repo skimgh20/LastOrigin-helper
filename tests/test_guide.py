@@ -107,13 +107,15 @@ class GuideDataTest(unittest.TestCase):
         self.assertEqual(json.loads(guide_bundle.GUIDE_JSON), payload)
         self.assertEqual(data.BEGINNER_GUIDE, payload)
 
-    def test_five_sections_with_required_chips(self):
+    def test_seven_sections_with_required_chips(self):
         guide = data.BEGINNER_GUIDE
-        self.assertEqual(len(guide["sections"]), 5)
+        self.assertEqual(len(guide["sections"]), 7)
         chips = [s["chip"] for s in guide["sections"]]
-        self.assertEqual(chips, ["시작", "복귀", "자율전투", "FAQ", "중반목표"])
+        self.assertEqual(chips, ["시작", "올타임", "따라잡기", "복귀", "자율전투", "FAQ", "중반목표"])
         titles = [s["title"] for s in guide["sections"]]
-        for needle in ("1. 시작 세팅", "2. 복귀·이벤트 1일 남은 경우",
+        for needle in ("1. 시작 세팅", "올타임 최속 성장 가이드 (93650539)",
+                       "복귀 뉴비 따라잡기 가이드 (120943307)",
+                       "2. 복귀·이벤트 1일 남은 경우",
                        "3. 자율전투·거지런·쫄작 순서", "4. 뉴비 실수 방지 FAQ",
                        "5. 중반 목표 (레모네이드·총력전)"):
             self.assertIn(needle, titles)
@@ -129,6 +131,10 @@ class GuideDataTest(unittest.TestCase):
         all_urls = " ".join(urls.values())
         self.assertIn("arca.live/b/lastorigin/120070036", all_urls)
         self.assertIn("namu.moe", all_urls)
+        for needle in ("93650539", "120943307", "121052058", "120651056",
+                       "120648573", "154076229", "121554453", "124553746",
+                       "167208881", "166900612"):
+            self.assertIn(f"https://arca.live/b/lastorigin/{needle}", all_urls)
 
     def test_verified_facts_present(self):
         guide = data.BEGINNER_GUIDE
@@ -139,6 +145,41 @@ class GuideDataTest(unittest.TestCase):
                        "풀링 1개", "12-16", "13-16", "13-42", "총력전",
                        "구글 로그인", "리세마라 불필요", "계정 구매 금지"):
             self.assertIn(needle, text, needle)
+
+    def test_alltime_and_catchup_verified_facts_and_disclosure(self):
+        guide = data.BEGINNER_GUIDE
+        by_key = {s["key"]: s for s in guide["sections"]}
+        alltime = by_key["alltime"]
+        catchup = by_key["catchup"]
+        self.assertEqual(alltime["title"], "올타임 최속 성장 가이드 (93650539)")
+        self.assertEqual(catchup["title"], "복귀 뉴비 따라잡기 가이드 (120943307)")
+        # 원문 451 접근 제한과 인용 글 기반 정리임을 카드 요약에 밝힌다.
+        self.assertIn("451", alltime["summary"])
+        self.assertIn("93650539", alltime["summary"])
+        self.assertIn("451", catchup["summary"])
+        self.assertIn("120943307", catchup["summary"])
+        alltime_text = json.dumps(alltime, ensure_ascii=False)
+        for needle in ("[불가사리][홍련][이터니티] / [빈칸][뽀끄루][마리]",
+                       "5-8EX", "티아멧", "100렙", "부스터 쓰면 2시간", "스킬렙 10",
+                       "스쿼드 출격 포드 확장", "총 5개", "70참치·100참치",
+                       "스쿼드 프리셋 슬롯", "1,000칸", "자율전투 4시간",
+                       "임시 대기실", "일반 전투원 대기실",
+                       "5-8EX → 6-1 ~ 6-8 → 7-8 → 9-8 → 11-8 → 12-16 (레모네이드 베타)",
+                       "13-16 (감마)", "13-42 (엡실론)",
+                       "CLASSIC", "OLD", "전투 지도", "11-04", "롤백", "REBOOT"):
+            self.assertIn(needle, alltime_text, needle)
+        catchup_text = json.dumps(catchup, ensure_ascii=False)
+        for needle in ("사이클롭스 프린세스", "찐조", "마리·이터니티", "12구역",
+                       "치명 86", "스탯창의 최종 확률/수치", "4별", "클리어 시간 단축",
+                       "B급 하나", "게임을 꺼도", "오프통발", "변화의 성소",
+                       "50렙", "킵"):
+            self.assertIn(needle, catchup_text, needle)
+        # 두 카드 모두 원문·인용 글 출처 버튼이 6개씩 달린다.
+        sources = {s["key"]: s for s in guide["sources"]}
+        self.assertEqual(sources["alltime"]["url"], "https://arca.live/b/lastorigin/93650539")
+        self.assertEqual(sources["catchup"]["url"], "https://arca.live/b/lastorigin/120943307")
+        self.assertEqual(len(viewmodel.guide_section_sources(alltime, guide)), 6)
+        self.assertEqual(len(viewmodel.guide_section_sources(catchup, guide)), 6)
 
     def test_validate_guide_catches_errors(self):
         guide = json.loads(json.dumps(data.BEGINNER_GUIDE))
@@ -151,32 +192,38 @@ class GuideDataTest(unittest.TestCase):
 
     def test_load_guide_payload_fallback(self):
         payload = data.load_guide_payload()
-        self.assertEqual(len(payload["sections"]), 5)
+        self.assertEqual(len(payload["sections"]), 7)
         with self.assertRaises(OSError):
             data.load_guide_payload("/no/such/beginner_guide.json")
 
 
 class GuideViewModelTest(unittest.TestCase):
-    def test_filters_include_all_and_five_sections(self):
+    def test_filters_include_all_and_seven_sections(self):
         filters = viewmodel.guide_filters(data.BEGINNER_GUIDE)
         self.assertEqual([label for _key, label in filters],
-                         ["전체", "시작", "복귀", "자율전투", "FAQ", "중반목표"])
+                         ["전체", "시작", "올타임", "따라잡기", "복귀", "자율전투", "FAQ", "중반목표"])
 
-    def test_filter_all_returns_five_and_single_returns_one(self):
+    def test_filter_all_returns_seven_and_single_returns_one(self):
         guide = data.BEGINNER_GUIDE
-        self.assertEqual(len(viewmodel.guide_sections(guide, "all")), 5)
-        self.assertEqual(len(viewmodel.guide_sections(guide)), 5)
+        self.assertEqual(len(viewmodel.guide_sections(guide, "all")), 7)
+        self.assertEqual(len(viewmodel.guide_sections(guide)), 7)
         faq = viewmodel.guide_sections(guide, "faq")
         self.assertEqual(len(faq), 1)
         self.assertEqual(faq[0]["key"], "faq")
         self.assertEqual(viewmodel.guide_sections(guide, "nope"), [])
         self.assertEqual(viewmodel.guide_sections(guide, "mid")[0]["chip"], "중반목표")
+        self.assertEqual(viewmodel.guide_sections(guide, "alltime")[0]["title"],
+                         "올타임 최속 성장 가이드 (93650539)")
+        self.assertEqual(viewmodel.guide_sections(guide, "catchup")[0]["title"],
+                         "복귀 뉴비 따라잡기 가이드 (120943307)")
 
     def test_heading_text(self):
         self.assertEqual(viewmodel.guide_heading_text(data.BEGINNER_GUIDE, "all"),
-                         "전체 · 섹션 5/5")
+                         "전체 · 섹션 7/7")
         self.assertEqual(viewmodel.guide_heading_text(data.BEGINNER_GUIDE, "faq"),
-                         "FAQ · 섹션 1/5")
+                         "FAQ · 섹션 1/7")
+        self.assertEqual(viewmodel.guide_heading_text(data.BEGINNER_GUIDE, "alltime"),
+                         "올타임 · 섹션 1/7")
 
     def test_items_and_labels(self):
         guide = data.BEGINNER_GUIDE
