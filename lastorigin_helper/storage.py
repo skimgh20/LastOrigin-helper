@@ -136,3 +136,50 @@ def geometry_for_save(current, mini_mode=False, normal_geometry=None,
     if mini_mode:
         return sanitize_geometry(normal_geometry or previous)
     return sanitize_geometry(current)
+
+
+# ---------------------------------------------------------------------------
+# 가이드 탭 — 오늘의 일일 숙제 체크 상태 (별도 파일에 저장)
+# ---------------------------------------------------------------------------
+GUIDE_STATE_VERSION = 1
+GUIDE_STATE_FILENAME = "lastorigin-helper-guide.json"
+
+
+def normalize_guide_state(raw, valid_ids=None):
+    """가이드 체크 상태 dict를 앱이 기대하는 모양으로 정리한다.
+
+    {"version": 1, "date": "YYYY-MM-DD"(= 오전 9시 KST 기준 날짜 키), "checked": [id, ...]}
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    date = raw.get("date") if isinstance(raw.get("date"), str) else ""
+    checked = raw.get("checked")
+    out = []
+    allowed = set(valid_ids) if valid_ids is not None else None
+    if isinstance(checked, list):
+        for item in checked:
+            if not isinstance(item, str) or not item or item in out:
+                continue
+            if allowed is not None and item not in allowed:
+                continue
+            out.append(item)
+    return {"version": GUIDE_STATE_VERSION, "date": date, "checked": out}
+
+
+def load_guide_state(path, today, valid_ids=None):
+    """저장된 체크 상태를 읽는다.
+
+    저장돼 있는 날짜 키가 today(오전 9시 KST 기준)와 다르면 그 사이 초기화 시각을 지난
+    것이므로 빈 목록을 돌려준다.
+    """
+    state = normalize_guide_state(load_json(path, {}), valid_ids)
+    if state["date"] != today:
+        return {"version": GUIDE_STATE_VERSION, "date": today, "checked": []}
+    return state
+
+
+def save_guide_state(path, today, checked, valid_ids=None):
+    """가이드 체크 상태를 저장한다. 성공하면 정리된 state를 돌려준다."""
+    state = normalize_guide_state({"date": today, "checked": list(checked or [])}, valid_ids)
+    state["date"] = today if isinstance(today, str) else ""
+    save_json(path, state)
+    return state

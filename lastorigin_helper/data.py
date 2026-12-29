@@ -14,9 +14,10 @@ import json
 import os
 import sys
 
-from . import data_bundle, validation
+from . import data_bundle, guide_bundle, validation
 
 DATA_FILENAME = "lastorigin_data.json"
+GUIDE_FILENAME = "beginner_guide.json"
 DATA_SUBDIR = "data"
 
 RARITY_ORDER = {"SSS": 6, "SS": 5, "S": 4, "A": 3, "B": 2}
@@ -74,6 +75,52 @@ def load_payload(path=None):
 
 
 GAME_DATA = load_payload()
+
+# ---------- 뉴비·복귀 가이드 (가이드 탭 정적 데이터) ----------
+def resolve_guide_path():
+    """번들(또는 PyInstaller _MEIPASS) 안의 beginner_guide.json 경로."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        frozen_path = os.path.join(
+            sys._MEIPASS, "lastorigin_helper", DATA_SUBDIR, GUIDE_FILENAME
+        )
+        if os.path.isfile(frozen_path):
+            return frozen_path
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        DATA_SUBDIR, GUIDE_FILENAME)
+
+
+def _embedded_guide():
+    payload = json.loads(guide_bundle.GUIDE_JSON)
+    if not isinstance(payload, dict):
+        raise ValueError("guide_bundle.py 최상위 값이 객체가 아니야.")
+    return payload
+
+
+def load_guide_payload(path=None):
+    """beginner_guide.json 을 읽어 dict로 돌려준다.
+
+    기본 경로의 JSON이 없거나 못 읽거나 검사를 통과하지 못하면
+    guide_bundle.py의 같은 내용으로 폴백한다(EXE에는 JSON 파일이 안 들어가므로 이 폴백을 탄다).
+    경로를 직접 준 경우 오류를 그대로 던진다.
+    """
+    target = path or resolve_guide_path()
+    try:
+        with open(target, encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, ValueError):
+        if path is not None:
+            raise
+        return _embedded_guide()
+    if not isinstance(payload, dict):
+        if path is not None:
+            raise ValueError("beginner_guide.json 최상위 값이 객체가 아니야.")
+        return _embedded_guide()
+    if path is None and validation.validate_guide(payload):
+        return _embedded_guide()
+    return payload
+
+
+BEGINNER_GUIDE = load_guide_payload()
 
 # ---------- 메타 ----------
 SCHEMA_VERSION = GAME_DATA.get("schema_version", 1)

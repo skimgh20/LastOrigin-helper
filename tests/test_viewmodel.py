@@ -296,7 +296,7 @@ class UsageTest(unittest.TestCase):
         text = "\n".join("\n".join([heading] + list(lines))
                           for heading, lines in viewmodel.USAGE_SECTIONS)
         for needle in ("30초", "인식하기", "휴대폰과 연결", "USB 디버깅", "도감", "제조식",
-                       "자율전투", "100% 확정 저격식", "매크로", "읽기 전용"):
+                       "자율전투", "가이드", "100% 확정 저격식", "매크로", "읽기 전용"):
             self.assertIn(needle, text, needle)
         self.assertEqual(len(viewmodel.USAGE_SECTIONS), 4)
 

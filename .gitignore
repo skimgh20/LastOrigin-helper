@@ -6,6 +6,8 @@ dist/
 .scrape/
 lastorigin-helper-settings.json
 lastorigin-helper-settings.json.bak
+lastorigin-helper-guide.json
+lastorigin-helper-guide.json.bak
 *.tmp
 
 # GitHub App에 workflows 권한이 없어 워크플로 파일은 저장소에 올리지 않는다(로컬 준비만).

@@ -212,3 +212,122 @@ def validate_payload(payload):
             if actual is not None and stats.get(key) not in (None, actual):
                 errors.append(f"stats.{key}가 실제 개수와 달라.")
     return errors
+
+
+GUIDE_REQUIRED_KEYS = ("schema_version", "title", "updated", "sources", "daily_reset",
+                       "sections", "daily_checklist")
+GUIDE_URL_RE = re.compile(r"^https?://\S+$")
+
+
+def validate_guide(payload):
+    """beginner_guide.json(가이드 탭 데이터) 무결성 검사."""
+    errors = []
+    if not isinstance(payload, dict):
+        return ["가이드 최상위 값이 객체가 아니야."]
+    for key in GUIDE_REQUIRED_KEYS:
+        if key not in payload:
+            errors.append(f"가이드 필수 키 누락: {key}")
+    if errors:
+        return errors
+    if not isinstance(payload.get("schema_version"), int):
+        errors.append("가이드 schema_version은 정수여야 해.")
+    for key in ("title", "updated"):
+        if not _is_text(payload.get(key)):
+            errors.append(f"가이드 {key}가 비어 있어.")
+
+    source_keys = set()
+    sources = payload.get("sources")
+    if not isinstance(sources, list) or not sources:
+        errors.append("가이드 sources가 비어 있어.")
+    else:
+        for i, src in enumerate(sources):
+            tag = f"가이드 sources[{i}]"
+            if not isinstance(src, dict):
+                errors.append(f"{tag}: 객체가 아니야.")
+                continue
+            key = src.get("key", "")
+            if not _is_text(key):
+                errors.append(f"{tag}: key가 비어 있어.")
+            elif key in source_keys:
+                errors.append(f"{tag}: key 중복 '{key}'")
+            source_keys.add(key)
+            if not _is_text(src.get("name", "")):
+                errors.append(f"{tag}: name이 비어 있어.")
+            url = src.get("url", "")
+            if not isinstance(url, str) or not GUIDE_URL_RE.match(url):
+                errors.append(f"{tag}: url이 http(s) 주소가 아니야 ({url!r})")
+
+    reset = payload.get("daily_reset")
+    if not isinstance(reset, dict):
+        errors.append("가이드 daily_reset이 객체가 아니야.")
+    else:
+        hour = reset.get("hour")
+        if not isinstance(hour, int) or isinstance(hour, bool) or not 0 <= hour <= 23:
+            errors.append("가이드 daily_reset.hour가 0~23 정수가 아니야.")
+        if not _is_text(reset.get("timezone", "")):
+            errors.append("가이드 daily_reset.timezone이 비어 있어.")
+
+    sections = payload.get("sections")
+    if not isinstance(sections, list) or not sections:
+        errors.append("가이드 sections가 비어 있어.")
+    else:
+        seen_section_keys = set()
+        chips = []
+        for i, sec in enumerate(sections):
+            tag = f"가이드 sections[{i}]"
+            if not isinstance(sec, dict):
+                errors.append(f"{tag}: 객체가 아니야.")
+                continue
+            key = sec.get("key", "")
+            if not _is_text(key):
+                errors.append(f"{tag}: key가 비어 있어.")
+            elif key in seen_section_keys:
+                errors.append(f"{tag}: key 중복 '{key}'")
+            seen_section_keys.add(key)
+            for field in ("chip", "title"):
+                if not _is_text(sec.get(field, "")):
+                    errors.append(f"{tag} '{key}': {field}가 비어 있어.")
+            if _is_text(sec.get("chip", "")):
+                if sec["chip"] in chips:
+                    errors.append(f"{tag}: chip 중복 '{sec['chip']}'")
+                chips.append(sec["chip"])
+            items = sec.get("items")
+            if not isinstance(items, list) or not items:
+                errors.append(f"{tag} '{key}': items가 비어 있어.")
+            else:
+                for j, item in enumerate(items):
+                    if not isinstance(item, dict):
+                        errors.append(f"{tag} '{key}' items[{j}]: 객체가 아니야.")
+                        continue
+                    if not _is_text(item.get("head", "")):
+                        errors.append(f"{tag} '{key}' items[{j}]: head가 비어 있어.")
+                    if not _is_text(item.get("text", "")):
+                        errors.append(f"{tag} '{key}' items[{j}]: text가 비어 있어.")
+            refs = sec.get("source_keys")
+            if not isinstance(refs, list) or not refs:
+                errors.append(f"{tag} '{key}': source_keys가 비어 있어.")
+            else:
+                for ref in refs:
+                    if ref not in source_keys:
+                        errors.append(f"{tag} '{key}': 모르는 source_key {ref!r}")
+
+    checklist = payload.get("daily_checklist")
+    if not isinstance(checklist, list) or not checklist:
+        errors.append("가이드 daily_checklist가 비어 있어.")
+    else:
+        seen_ids = set()
+        for i, item in enumerate(checklist):
+            tag = f"가이드 daily_checklist[{i}]"
+            if not isinstance(item, dict):
+                errors.append(f"{tag}: 객체가 아니야.")
+                continue
+            cid = item.get("id", "")
+            if not _is_text(cid):
+                errors.append(f"{tag}: id가 비어 있어.")
+            elif cid in seen_ids:
+                errors.append(f"{tag}: id 중복 '{cid}'")
+            seen_ids.add(cid)
+            for field in ("name", "goal"):
+                if not _is_text(item.get(field, "")):
+                    errors.append(f"{tag}: {field}가 비어 있어.")
+    return errors

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 from . import (__version__, advisor, capture, data, imaging, ocr,
@@ -93,6 +94,8 @@ class LastOriginHelper(tk.Tk):
         super().__init__()
         self.title(f"라스트 오리진 PC 헬퍼 v{__version__}")
         self.settings_file = settings_path()
+        self.guide_file = os.path.join(os.path.dirname(os.path.abspath(self.settings_file)),
+                                       storage.GUIDE_STATE_FILENAME)
         raw = storage.load_json(self.settings_file, {})
         self.settings = storage.normalize_settings(raw)
         self.mini_mode = False
@@ -102,6 +105,10 @@ class LastOriginHelper(tk.Tk):
         self._pending_release = None
         self._update_checking = False
         self._usage_win = None
+        self._guide_after = None
+        self._guide_date = viewmodel.guide_reset_date()
+        self.guide_checked = set()
+        self.guide_vars = {}
 
         self.target_var = tk.StringVar(
             value=capture.TARGET_LABELS[self.settings["target"]])
@@ -145,6 +152,7 @@ class LastOriginHelper(tk.Tk):
         self._build_search_tab(notebook)
         self._build_manufacturing_tab(notebook)
         self._build_auto_tab(notebook)
+        self._build_guide_tab(notebook)
         self._build_mini_bar()
         try:
             notebook.select(int(self.settings.get("tab", 0)))
@@ -155,6 +163,9 @@ class LastOriginHelper(tk.Tk):
         self.run_search()
         self.show_manufacturing()
         self.refresh_auto()
+        self.refresh_guide()
+        self.load_guide_state()
+        self._guide_after = self.after(30000, self._guide_tick)
         self._auto_update_after = self.after(1200, self._auto_check_update)
 
     # ---------- 공통 스타일 ----------
@@ -169,6 +180,7 @@ class LastOriginHelper(tk.Tk):
         style.configure(".", background=BG, foreground=TEXT, font=FONT)
         style.configure("TFrame", background=BG)
         style.configure("Card.TFrame", background=CARD, relief="solid", borderwidth=1)
+        style.configure("CardInner.TFrame", background=CARD)
         style.configure("Banner.TFrame", background=WARN_BG, relief="solid", borderwidth=1)
         style.configure("TLabel", background=BG, foreground=TEXT, font=FONT)
         style.configure("Muted.TLabel", background=BG, foreground=MUTED, font=FONT_SMALL)
@@ -204,6 +216,8 @@ class LastOriginHelper(tk.Tk):
         style.configure("TEntry", padding=4, fieldbackground="#FFFFFF")
         style.configure("TCheckbutton", background=BG, foreground=TEXT, font=FONT)
         style.map("TCheckbutton", background=[("active", BG)])
+        style.configure("Card.TCheckbutton", background=CARD, foreground=TEXT, font=FONT)
+        style.map("Card.TCheckbutton", background=[("active", CARD)])
         style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(2, 4, 2, 0))
         style.configure("TNotebook.Tab", font=FONT_BOLD, padding=(14, 7),
                         background="#DCE5EE", foreground=MUTED)
@@ -1192,6 +1206,239 @@ class LastOriginHelper(tk.Tk):
             text=viewmodel.stage_detail(self._auto_display_rows[index],
                                         data.AUTONOMOUS, speed))
 
+    # ---------- 탭 5: 가이드 ----------
+    def _build_guide_tab(self, notebook):
+        frame = ttk.Frame(notebook, padding=(12, 10))
+        notebook.add(frame, text="📘 가이드")
+        self.guide_tab = frame
+        guide = data.BEGINNER_GUIDE
+
+        top = ttk.Frame(frame)
+        top.pack(fill="x")
+        ttk.Label(top, text="섹션", style="Muted.TLabel").pack(side="left", padx=(0, 6))
+        self.guide_section_var = tk.StringVar(value="all")
+        self.guide_chip_buttons = {}
+        for key, label in viewmodel.guide_filters(guide):
+            btn = ttk.Button(top, text=label, style="Chip.TButton",
+                             command=lambda k=key: self._set_guide_section(k))
+            btn.pack(side="left", padx=(0, 4))
+            self.guide_chip_buttons[key] = btn
+        self.guide_heading_label = ttk.Label(top, text="", style="Muted.TLabel")
+        self.guide_heading_label.pack(side="left", padx=10)
+
+        # 오른쪽: 오늘의 일일 숙제 카드 (고정 폭)
+        right = ttk.Frame(frame, style="Card.TFrame", padding=(14, 10), width=330)
+        right.pack(side="right", fill="y", padx=(8, 0), pady=(6, 0))
+        right.pack_propagate(False)
+        self.guide_checklist_card = right
+
+        ttk.Label(right, text="오늘의 일일 숙제", style="CardTitle.TLabel").pack(anchor="w")
+        self.guide_date_label = ttk.Label(right, text="", style="CardHint.TLabel", justify="left")
+        self.guide_date_label.pack(anchor="w", pady=(2, 0))
+        self._wrap_label(self.guide_date_label, pad=6)
+        self.guide_progress_label = ttk.Label(right, text="0 / 9 완료", style="CardMuted.TLabel")
+        self.guide_progress_label.pack(anchor="w", pady=(2, 6))
+
+        note = ttk.Label(
+            right,
+            text="매일 오전 9시(한국 시각)에 자동 초기화돼. 체크 내용은 이 PC에만 저장돼.",
+            style="CardMuted.TLabel", justify="left")
+        note.pack(side="bottom", anchor="w", pady=(8, 0))
+        self._wrap_label(note, pad=6)
+        self.guide_clear_button = ttk.Button(
+            right, text="전체 체크 해제", style="Small.TButton",
+            command=self.clear_guide_checks)
+        self.guide_clear_button.pack(side="bottom", anchor="w", pady=(6, 0))
+
+        self.guide_vars = {}
+        self.guide_checkbuttons = {}
+        for item in viewmodel.guide_checklist(guide):
+            cid = str(item.get("id", ""))
+            if not cid:
+                continue
+            var = tk.BooleanVar(value=False)
+            # ttk.Checkbutton에는 wraplength가 없어서 줄바꿈되는 tk.Checkbutton을 카드 색에 맞춰 쓴다.
+            cb = tk.Checkbutton(
+                right, text=viewmodel.guide_checklist_label(item), variable=var,
+                command=self._on_guide_check, wraplength=288, justify="left",
+                anchor="w", bg=CARD, activebackground=CARD, fg=TEXT,
+                activeforeground=TEXT, selectcolor=CARD, highlightthickness=0,
+                bd=0, font=FONT)
+            cb.pack(anchor="w", fill="x", pady=1)
+            self.guide_vars[cid] = var
+            self.guide_checkbuttons[cid] = cb
+
+        # 왼쪽: 섹션 카드 스크롤 영역
+        left = ttk.Frame(frame)
+        left.pack(side="left", fill="both", expand=True, pady=(6, 0))
+        self.guide_canvas = tk.Canvas(left, bg=BG, highlightthickness=0, bd=0)
+        vsb = ttk.Scrollbar(left, orient="vertical", command=self.guide_canvas.yview)
+        self.guide_canvas.configure(yscrollcommand=vsb.set)
+        self.guide_canvas.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+        self.guide_cards_frame = ttk.Frame(self.guide_canvas)
+        self._guide_window = self.guide_canvas.create_window(
+            (0, 0), window=self.guide_cards_frame, anchor="nw")
+        self.guide_cards_frame.bind("<Configure>", self._on_guide_cards_configure)
+        self.guide_canvas.bind("<Configure>", self._on_guide_canvas_configure)
+        self.guide_canvas.bind("<Enter>", self._bind_guide_wheel)
+        self.guide_canvas.bind("<Leave>", self._unbind_guide_wheel)
+
+    def _on_guide_cards_configure(self, _event=None):
+        try:
+            box = self.guide_canvas.bbox("all")
+            if box:
+                self.guide_canvas.configure(scrollregion=box)
+        except tk.TclError:
+            pass
+
+    def _on_guide_canvas_configure(self, event):
+        try:
+            self.guide_canvas.itemconfigure(self._guide_window, width=event.width)
+        except tk.TclError:
+            pass
+
+    def _bind_guide_wheel(self, _event=None):
+        self.bind_all("<MouseWheel>", self._on_guide_wheel)
+
+    def _unbind_guide_wheel(self, _event=None):
+        self.unbind_all("<MouseWheel>")
+
+    def _on_guide_wheel(self, event):
+        delta = getattr(event, "delta", 0) or 0
+        if delta:
+            self.guide_canvas.yview_scroll(-1 if delta > 0 else 1, "units")
+
+    def _set_guide_section(self, key):
+        self.guide_section_var.set(key)
+        self.refresh_guide()
+
+    def refresh_guide(self):
+        guide = data.BEGINNER_GUIDE
+        filters = dict(viewmodel.guide_filters(guide))
+        key = self.guide_section_var.get()
+        if key not in filters:
+            key = "all"
+            self.guide_section_var.set(key)
+        self._set_chip_state(self.guide_chip_buttons, key)
+        sections = viewmodel.guide_sections(guide, key)
+        for child in self.guide_cards_frame.winfo_children():
+            child.destroy()
+        for section in sections:
+            self._build_guide_card(self.guide_cards_frame, section, guide)
+        self.guide_heading_label.configure(
+            text=viewmodel.guide_heading_text(guide, key, len(sections)))
+        try:
+            self.guide_canvas.yview_moveto(0)
+        except tk.TclError:
+            pass
+        self._on_guide_cards_configure()
+
+    def _build_guide_card(self, parent, section, guide):
+        card = ttk.Frame(parent, style="Card.TFrame", padding=(16, 12))
+        card.pack(fill="x", expand=True, pady=(0, 8), padx=(0, 6))
+        head_row = ttk.Frame(card, style="CardInner.TFrame")
+        head_row.pack(fill="x")
+        ttk.Label(head_row, text=section.get("title", ""),
+                  style="CardTitle.TLabel").pack(side="left")
+        if section.get("summary"):
+            summary = ttk.Label(card, text=section["summary"], style="CardMuted.TLabel",
+                                justify="left")
+            summary.pack(anchor="w", pady=(2, 4))
+            self._wrap_label(summary, pad=10)
+        for item in viewmodel.guide_items(section):
+            row = ttk.Frame(card, style="CardInner.TFrame")
+            row.pack(fill="x", pady=1)
+            head = item.get("head") or ""
+            text = item.get("text") or ""
+            if head:
+                ttk.Label(row, text="• " + head, font=FONT_BOLD, foreground=ACCENT_DARK,
+                          background=CARD).pack(side="left", anchor="n")
+                if text:
+                    body = ttk.Label(row, text=text, style="CardHint.TLabel", justify="left")
+                    body.pack(side="left", fill="x", expand=True, padx=(8, 0))
+                    self._wrap_label(body, pad=8)
+            elif text:
+                body = ttk.Label(row, text="• " + text, style="CardHint.TLabel", justify="left")
+                body.pack(side="left", fill="x", expand=True)
+                self._wrap_label(body, pad=8)
+        sources = viewmodel.guide_section_sources(section, guide)
+        if sources:
+            src_row = ttk.Frame(card, style="CardInner.TFrame")
+            src_row.pack(fill="x", pady=(8, 0))
+            for src in sources:
+                btn = ttk.Button(
+                    src_row,
+                    text=f"출처 열기 — {src.get('short') or src.get('name', '')}",
+                    style="Small.TButton",
+                    command=lambda u=src.get("url", ""): self._open_guide_source(u))
+                btn.pack(side="left", padx=(0, 6))
+        return card
+
+    def _open_guide_source(self, url):
+        if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+            return False
+        try:
+            return bool(webbrowser.open(url))
+        except Exception:
+            return False
+
+    # 일일 숙제 체크리스트
+    def _guide_ids(self):
+        return list(self.guide_vars.keys())
+
+    def _update_guide_status(self, now=None):
+        total = len(self.guide_vars)
+        done = len(self.guide_checked)
+        text = f"{done} / {total} 완료"
+        if total and done == total:
+            text += " · 오늘 숙제 끝!"
+        self.guide_progress_label.configure(text=text)
+        self.guide_date_label.configure(text=viewmodel.guide_status_text(now))
+
+    def _save_guide_state(self):
+        try:
+            storage.save_guide_state(self.guide_file, self._guide_date,
+                                     sorted(self.guide_checked), self._guide_ids())
+        except OSError:
+            pass
+
+    def load_guide_state(self, now=None):
+        """저장된 숙제 체크 상태를 읽는다. 오전 9시 KST가 지나 날짜 키가 바뀌면 자동 초기화."""
+        previous = getattr(self, "_guide_date", None)
+        self._guide_date = viewmodel.guide_reset_date(now)
+        try:
+            state = storage.load_guide_state(self.guide_file, self._guide_date,
+                                             self._guide_ids())
+        except OSError:
+            state = {"date": self._guide_date, "checked": []}
+        self.guide_checked = set(state.get("checked") or [])
+        for cid, var in self.guide_vars.items():
+            var.set(cid in self.guide_checked)
+        if previous is not None and previous != self._guide_date:
+            self._save_guide_state()
+        self._update_guide_status(now)
+
+    def _on_guide_check(self):
+        self.guide_checked = {cid for cid, var in self.guide_vars.items() if var.get()}
+        self._save_guide_state()
+        self._update_guide_status()
+
+    def clear_guide_checks(self):
+        self.guide_checked = set()
+        for var in self.guide_vars.values():
+            var.set(False)
+        self._save_guide_state()
+        self._update_guide_status()
+
+    def _guide_tick(self):
+        now = viewmodel.kst_now()
+        if viewmodel.guide_reset_date(now) != self._guide_date:
+            self.load_guide_state(now)
+        else:
+            self._update_guide_status(now)
+        self._guide_after = self.after(30000, self._guide_tick)
+
     # ---------- 사용법 팝업 ----------
     def show_usage(self):
         if self._usage_win is not None:
@@ -1207,7 +1454,7 @@ class LastOriginHelper(tk.Tk):
         win.title(viewmodel.USAGE_TITLE)
         win.configure(bg=BG)
         win.transient(self)
-        win.geometry("640x660")
+        win.geometry("660x700")
         win.minsize(520, 480)
         self._usage_win = win
 

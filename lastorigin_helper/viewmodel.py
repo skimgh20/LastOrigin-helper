@@ -4,6 +4,8 @@ app.py 는 이 모듈이 만든 행·요약·정렬 결과를 위젯에 그리�
 여기에는 위젯도, tkinter import 도 없다.
 """
 
+import datetime
+
 from . import data
 
 # ---------------------------------------------------------------------------
@@ -522,6 +524,144 @@ def paragraphs_text(paragraphs):
 
 
 # ---------------------------------------------------------------------------
+# 가이드 탭 (뉴비·복귀 공략 카드 + 일일 숙제 체크리스트)
+# ---------------------------------------------------------------------------
+KST = datetime.timezone(datetime.timedelta(hours=9), "KST")
+GUIDE_RESET_HOUR = 9
+WEEKDAYS_KO = ("월", "화", "수", "목", "금", "토", "일")
+
+
+def kst_now(now=None):
+    """KST aware datetime. naive datetime은 KST로 본다."""
+    if now is None:
+        return datetime.datetime.now(KST)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=KST)
+    return now.astimezone(KST)
+
+
+def guide_reset_date(now=None):
+    """오전 9시(KST) 기준 일일 숙제 날짜 키(YYYY-MM-DD).
+
+    오전 9시 전이면 전날 키를 돌려준다. 예: 12-30 08:59 → '2026-12-29', 09:00 → '2026-12-30'.
+    """
+    moment = kst_now(now)
+    day = moment.date()
+    if moment.hour < GUIDE_RESET_HOUR:
+        day = day - datetime.timedelta(days=1)
+    return day.isoformat()
+
+
+def guide_next_reset(now=None):
+    """다음 오전 9시(KST) 초기화 시각(aware datetime)."""
+    moment = kst_now(now)
+    today_reset = moment.replace(hour=GUIDE_RESET_HOUR, minute=0, second=0, microsecond=0)
+    if moment < today_reset:
+        return today_reset
+    return today_reset + datetime.timedelta(days=1)
+
+
+def guide_reset_remaining_text(now=None):
+    """다음 초기화까지 남은 시간 문구. 예: '3시간 12분', '45분', '1분 미만'."""
+    moment = kst_now(now)
+    seconds = max(0, int((guide_next_reset(moment) - moment).total_seconds()))
+    minutes = seconds // 60
+    hours, minutes = divmod(minutes, 60)
+    if hours and minutes:
+        return f"{hours}시간 {minutes}분"
+    if hours:
+        return f"{hours}시간"
+    if minutes:
+        return f"{minutes}분"
+    return "1분 미만"
+
+
+def guide_day_label(now=None):
+    """숙제 기준 날짜 표시. 예: '2026-12-29 (화)'."""
+    moment = kst_now(now)
+    day = moment.date()
+    if moment.hour < GUIDE_RESET_HOUR:
+        day = day - datetime.timedelta(days=1)
+    return f"{day.isoformat()} ({WEEKDAYS_KO[day.weekday()]})"
+
+
+def guide_status_text(now=None):
+    """일일 숙제 카드 상단 두 번째 줄: 기준 날짜 + 다음 초기화까지 남은 시간."""
+    return (f"{guide_day_label(now)} 기준 · 다음 초기화까지 "
+            f"{guide_reset_remaining_text(now)} (매일 오전 9시 KST)")
+
+
+def _guide_or_default(guide=None):
+    return guide if isinstance(guide, dict) else data.BEGINNER_GUIDE
+
+
+def guide_filters(guide=None):
+    """원클릭 섹션 필터 칩: [('all', '전체'), ('start', '시작'), ...]."""
+    guide = _guide_or_default(guide)
+    out = [("all", "전체")]
+    for section in guide.get("sections") or []:
+        out.append((section.get("key", ""), section.get("chip") or section.get("title", "")))
+    return out
+
+
+def guide_sections(guide=None, key="all"):
+    """선택한 필터 칩의 섹션 카드 목록. key가 'all' 또는 없으면 전체."""
+    guide = _guide_or_default(guide)
+    sections = list(guide.get("sections") or [])
+    if not key or key == "all":
+        return sections
+    return [s for s in sections if s.get("key") == key]
+
+
+def guide_items(section):
+    """섹션 카드의 항목 목록을 [{'head': ..., 'text': ...}] 로 정리."""
+    out = []
+    for item in (section or {}).get("items") or []:
+        if isinstance(item, dict):
+            out.append({"head": str(item.get("head") or ""),
+                        "text": str(item.get("text") or "")})
+        elif isinstance(item, str):
+            out.append({"head": "", "text": item})
+    return out
+
+
+def guide_section_sources(section, guide=None):
+    """섹션 카드에 달 출처 목록(source_keys → sources 객체)."""
+    guide = _guide_or_default(guide)
+    by_key = {s.get("key"): s for s in guide.get("sources") or []}
+    out = []
+    for ref in (section or {}).get("source_keys") or []:
+        if ref in by_key:
+            out.append(by_key[ref])
+    return out
+
+
+def guide_checklist(guide=None):
+    """일일 숙제 항목 목록(복사본)."""
+    return [dict(item) for item in _guide_or_default(guide).get("daily_checklist") or []]
+
+
+def guide_checklist_ids(guide=None):
+    return [str(item.get("id")) for item in guide_checklist(guide)]
+
+
+def guide_checklist_label(item):
+    """체크박스 글자: '구역 순찰 — 메인 스테이지 10회 클리어'."""
+    name = str((item or {}).get("name") or "")
+    goal = str((item or {}).get("goal") or "")
+    return f"{name} — {goal}" if goal else name
+
+
+def guide_heading_text(guide=None, key="all", count=None, total=None):
+    guide = _guide_or_default(guide)
+    labels = dict(guide_filters(guide))
+    label = labels.get(key or "all", key or "all")
+    total = len(guide.get("sections") or []) if total is None else total
+    count = len(guide_sections(guide, key)) if count is None else count
+    return f"{label} · 섹션 {count}/{total}"
+
+
+# ---------------------------------------------------------------------------
 # 사용법 팝업
 # ---------------------------------------------------------------------------
 USAGE_TITLE = "라스트 오리진 PC 헬퍼 — 사용법"
@@ -529,13 +669,14 @@ USAGE_SECTIONS = [
     ("⏱ 30초 빠른 시작", [
         "① 휴대폰과 연결(Phone Link) 창 또는 PC 게임 창을 띄워 — 라오는 USB 디버깅이 켜져 있으면 막히니 꺼 둬.",
         "② [인식하기] 버튼 한 번 (화면 유지하고 싶으면 [미니 모드]) — 캡처+인식이 한 번에 돼.",
-        "③ 궁금한 건 [도감] · [제조식] · [자율전투] 원클릭 버튼으로 바로 확인.",
+        "③ 궁금한 건 [도감] · [제조식] · [자율전투] · [가이드] 원클릭 버튼으로 바로 확인.",
     ]),
-    ("📑 4개 탭 한 줄 설명", [
+    ("📑 5개 탭 한 줄 설명", [
         "• 인식 — 화면을 읽어 전투원·장비·제조 시간을 찾아줘.",
         "• 도감 — 전투원·장비 검색. 글자를 치면 바로 걸러져.",
         "• 제조식 — 일반·특수·장비 제조 공식과 확률. 행마다 자원 비율 복사 가능.",
         "• 자율전투 — x3/x5 추천 베이스와 재료별 스테이지 효율·거지런·쫄작.",
+        "• 가이드 — 뉴비·복귀 공략 카드와 매일 오전 9시에 초기화되는 일일 숙제 체크리스트.",
     ]),
     ("❓ 자주 묻는 질문", [
         "• 라오가 USB 디버깅 때문에 막힐 때: 폰 개발자 옵션에서 USB 디버깅 OFF → 재부팅 → "

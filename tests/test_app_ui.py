@@ -22,7 +22,7 @@ except Exception as _exc:  # ImportError, OSError(libtk 없음) 등
     app_module = None
     _UI_IMPORT_ERROR = _exc
 
-from lastorigin_helper import capture, updater, viewmodel
+from lastorigin_helper import capture, storage, updater, viewmodel
 
 HTML_URL = "https://github.com/skimgh20/LastOrigin-helper/releases/tag/v9.9.9"
 FAKE_RELEASE = updater.ReleaseInfo(
@@ -51,6 +51,10 @@ class AppUiTest(unittest.TestCase):
         except Exception:
             pass
         cls.app.update_idletasks()
+        try:
+            cls.app.after_cancel(cls.app._guide_after)
+        except Exception:
+            pass
 
     @classmethod
     def tearDownClass(cls):
@@ -60,10 +64,10 @@ class AppUiTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     # ---------- 공통 ----------
-    def test_four_tabs(self):
-        self.assertEqual(self.app.notebook.index("end"), 4)
-        labels = [self.app.notebook.tab(i, "text") for i in range(4)]
-        for word in ("인식", "도감", "제조식", "자율전투"):
+    def test_five_tabs(self):
+        self.assertEqual(self.app.notebook.index("end"), 5)
+        labels = [self.app.notebook.tab(i, "text") for i in range(5)]
+        for word in ("인식", "도감", "제조식", "자율전투", "가이드"):
             self.assertTrue(any(word in label for label in labels), word)
 
     def test_default_target_is_auto_and_phone_link_available(self):
@@ -322,11 +326,77 @@ class AppUiTest(unittest.TestCase):
             self.assertIn("사용법", win.title())
             texts = " ".join(str(label.cget("text")) for label in win._usage_labels)
             for needle in ("30초", "인식하기", "휴대폰과 연결", "USB 디버깅",
-                           "제조식", "자율전투", "100% 확정 저격식", "매크로"):
+                           "제조식", "자율전투", "가이드", "100% 확정 저격식", "매크로"):
                 self.assertIn(needle, texts, needle)
         finally:
             win.destroy()
             self.app._usage_win = None
+
+    # ---------- 가이드 탭 ----------
+    def test_guide_tab_cards_and_filter_chips(self):
+        try:
+            self.app._set_guide_section("all")
+            self.assertEqual(len(self.app.guide_cards_frame.winfo_children()), 5)
+            self.assertEqual(tuple(self.app.guide_chip_buttons.keys()),
+                             ("all", "start", "return", "auto", "faq", "mid"))
+            self.assertEqual(self.app.guide_heading_label.cget("text"), "전체 · 섹션 5/5")
+            self.app._set_guide_section("faq")
+            self.assertEqual(len(self.app.guide_cards_frame.winfo_children()), 1)
+            self.assertEqual(self.app.guide_heading_label.cget("text"), "FAQ · 섹션 1/5")
+            self.app._set_guide_section("mid")
+            self.assertEqual(len(self.app.guide_cards_frame.winfo_children()), 1)
+            self.assertEqual(self.app.guide_heading_label.cget("text"),
+                             "중반목표 · 섹션 1/5")
+        finally:
+            self.app._set_guide_section("all")
+
+    def test_guide_checklist_toggle_saves_and_clears(self):
+        try:
+            self.app.clear_guide_checks()
+            self.assertEqual(len(self.app.guide_vars), 9)
+            self.assertIn("0 / 9", self.app.guide_progress_label.cget("text"))
+            self.app.guide_vars["patrol"].set(True)
+            self.app._on_guide_check()
+            self.assertIn("1 / 9", self.app.guide_progress_label.cget("text"))
+            state = storage.load_guide_state(self.app.guide_file, self.app._guide_date,
+                                             list(self.app.guide_vars))
+            self.assertEqual(state["checked"], ["patrol"])
+            self.app.load_guide_state()
+            self.assertTrue(self.app.guide_vars["patrol"].get())
+            self.app.clear_guide_checks()
+            self.assertEqual(len(self.app.guide_checked), 0)
+            self.assertIn("0 / 9", self.app.guide_progress_label.cget("text"))
+        finally:
+            self.app.clear_guide_checks()
+
+    def test_guide_checklist_resets_after_9am_kst(self):
+        import datetime
+        kst = datetime.timezone(datetime.timedelta(hours=9))
+        try:
+            self.app.clear_guide_checks()
+            self.app.load_guide_state(datetime.datetime(2026, 12, 30, 8, 0, tzinfo=kst))
+            self.assertEqual(self.app._guide_date, "2026-12-29")
+            self.app.guide_vars["boss"].set(True)
+            self.app._on_guide_check()
+            self.app.load_guide_state(datetime.datetime(2026, 12, 30, 8, 30, tzinfo=kst))
+            self.assertTrue(self.app.guide_vars["boss"].get())
+            self.app.load_guide_state(datetime.datetime(2026, 12, 30, 9, 0, tzinfo=kst))
+            self.assertEqual(self.app._guide_date, "2026-12-30")
+            self.assertFalse(self.app.guide_vars["boss"].get())
+            self.assertIn("0 / 9", self.app.guide_progress_label.cget("text"))
+            self.assertIn("2026-12-30", self.app.guide_date_label.cget("text"))
+        finally:
+            self.app.load_guide_state()
+            self.app.clear_guide_checks()
+
+    def test_guide_source_link_opens_only_http(self):
+        with mock.patch.object(app_module.webbrowser, "open") as opened:
+            self.assertTrue(self.app._open_guide_source(
+                "https://arca.live/b/lastorigin/120070036"))
+            opened.assert_called_once()
+            self.assertFalse(self.app._open_guide_source("javascript:alert(1)"))
+            self.assertFalse(self.app._open_guide_source("file:///c:/x"))
+            self.assertEqual(opened.call_count, 1)
 
     # ---------- 자동 업데이트 ----------
     def test_update_banner_and_source_run_fallback(self):

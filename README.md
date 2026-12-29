@@ -1,6 +1,6 @@
-# 라스트 오리진 PC 헬퍼 (v0.1.1)
+# 라스트 오리진 PC 헬퍼 (v0.1.2)
 
-라스트 오리진(Last Origin)을 하면서 **전투원·장비 정보 조회와 제조 시간 후보 확인**을 빠르게 하도록 돕는
+라스트 오리진(Last Origin)을 하면서 **전투원·장비 정보 조회, 제조 시간 후보 확인, 뉴비·복귀 공략과 일일 숙제 체크**를 빠르게 하도록 돕는
 PC 보조 프로그램(Windows, Python + tkinter).
 
 **매크로·자동 입력·게임 조작 기능은 전혀 없다.** 화면을 읽고(캡처 + OCR) 정보를 보여주기만 한다.
@@ -20,6 +20,7 @@ PC 보조 프로그램(Windows, Python + tkinter).
 | 제조 시간 종류 | **261가지** (`HH:MM`, 전투원 246 + 제조 가능 장비 154에서 계산) | 같은 사이트 `craft` 값(초) |
 | 자율전투 지수 스테이지 | **18행** · 거지런 조합 **9개** · 쫄작 메모 | [자율 전투 가이드 2025](https://arca.live/b/lastorigin/150530563) · [실전압축 뉴비공략](https://arca.live/b/lastorigin/120070036) |
 | 제조식 | 일반·특수·장비 제조 + 2025 최대식 9행 | 나무위키/미러, 아카라이브 제조식 글 (아래 표기) |
+| 뉴비·복귀 가이드 | 섹션 **5개** · 일일 숙제 **9개** · 출처 3곳 | [실전압축 뉴비공략 (2026-12-17 수정)](https://arca.live/b/lastorigin/120070036) · [나무위키(미러) 라스트오리진/임무](https://namu.moe/w/라스트오리진/임무) · [자율 전투 가이드 2025-26](https://arca.live/b/lastorigin/150530563) |
 
 - 사이트 데이터는 정적 YAML 엔드포인트(`https://lo-swaytwig.b-cdn.net/yaml/...`)를 순차적으로(0.25초 간격) 읽어
   `lastorigin_helper/data/lastorigin_data.json`으로 저장했다. `scripts/fetch_data.py`로 다시 만들 수 있다
@@ -37,13 +38,13 @@ PC 보조 프로그램(Windows, Python + tkinter).
 - **미확인 범위**: 실제 PC 게임 화면 OCR 정확도, PC 게임 창/에뮬레이터 창 캡처, scrcpy/ADB 캡처, Windows EXE 실행은
   Windows 실기기에서 아직 검증하지 않았다(단위 테스트만 통과).
 
-## 화면 구성 (4탭 · v0.1.1 가독성·원클릭 개편)
+## 화면 구성 (5탭 · v0.1.2 가이드 탭 추가)
 
 맑은 고딕 폰트 통일, 은은한 중립 배경 + 흰 카드/표 + 짝수 줄무늬(`#F4F7FB`) + 남색/청록 강조색 1~2색.
 모든 표는 `ttk.Treeview`(행 높이 28px, 굵은 헤더)이고 값이 없는 칸은 `·`로 깔끔하게 둔다.
 
 ### 상단 헤더
-- 앱 이름 · 데이터 기준일 · **`? 사용법`** 버튼(30초 빠른 시작 3단계 · 4개 탭 한 줄 설명 · 자주 묻는 질문 2가지 · 안전 안내 팝업) ·
+- 앱 이름 · 데이터 기준일 · **`? 사용법`** 버튼(30초 빠른 시작 3단계 · 5개 탭 한 줄 설명 · 자주 묻는 질문 2가지 · 안전 안내 팝업) ·
   **`업데이트 확인`** 버튼 · `항상 위`.
 - 시작 직후 백그라운드로 1회 업데이트를 확인하고(UI 멈춤 없음·실패는 조용히 무시), 새 버전이 있으면
   헤더 아래 배너(`🎉 새 버전 v… — 지금 업데이트 / 나중에`)로 알린다.
@@ -112,6 +113,20 @@ PC 보조 프로그램(Windows, Python + tkinter).
 - 쫄작 경험치: 1쫄작 x3 782 등 3종 / x5 932 > 기존 3종, 3쫄작 x3 리오C = 932, 5쫄작 x3 리오C > 932 등 요약과
   뉴비공략의 "거지런 582 → 782 → 682+낙원 3-4s", "쫄작 782 → 리오 2-2c" 경로.
 
+### 📘 가이드 (v0.1.2 신규)
+- 상단 **원클릭 섹션 필터 칩**: **`전체` · `시작` · `복귀` · `자율전투` · `FAQ` · `중반목표`** — 누르면 해당 섹션 카드만 바로 보인다.
+- 왼쪽 스크롤 영역에 **섹션 카드 5개**(굵은 제목 + 요약 + 짧은 핵심 항목, 맑은 고딕·흰 카드·여백 통일):
+  1. **시작 세팅** — 리세마라 불필요 · 계정 구매 금지 · 구글 로그인 권장 · 대기실 정리 · 자원 탐색 · 자율전투 확률업 · 일일 임무 초기화(오전 9시)
+  2. **복귀·이벤트 1일 남은 경우** — 복귀자는 풀링 1개만 · 이벤트 교환소 우선순위(자원·모듈 3종 제외하고 없는 전투원·특대코·꽃다발 등) · 총력전 티켓 소진
+  3. **자율전투·거지런·쫄작 순서** — 거지런 `582 → 782 → 682 + 낙원 3-4s` · 쫄작 `782 → 리오 2-2c` · 확률업은 회수 시점 기준 · x3/x5 베이스
+  4. **뉴비 실수 방지 FAQ** — 리세마라·계정 구매·풀링/노링·대기실 정리·자원 탐색·확률업·교환소 우선순위 Q&A 8개
+  5. **중반 목표 (레모네이드·총력전)** — `12-16` 레모네이드 베타(속성덱) · `13-16` 레모네이드 감마(물리딜러) · `13-42` 레모네이드 엡실론 · 총력전
+- 각 카드 아래 **`출처 열기 — …`** 버튼으로 원문(아카라이브 뉴비공략·나무위키 일일 임무·자율 전투 가이드 2025-26)을 브라우저로 연다(https/http 주소만 허용).
+- 오른쪽 **오늘의 일일 숙제 체크리스트**(Checkbutton 9개: 구역 순찰·증식 억제·새로운 전력 확보·전투 장비 보급·물자 확보·상시 훈련·잠재적 위협 제거·창고 정리·추가 팁):
+  - **매일 오전 9시(KST)가 지나면 날짜 키가 바뀌어 자동 초기화**되고, 30초마다 확인해 "다음 초기화까지 N시간 M분"을 표시한다.
+  - 체크 상태는 설정과 같은 폴더의 `lastorigin-helper-guide.json`에 저장돼 재시작해도 그날 안에는 유지되고, **`전체 체크 해제`** 버튼도 있다.
+- 가이드 데이터는 `lastorigin_helper/data/beginner_guide.json`(검증 가능한 출처만 정리)이고, EXE에서는 `guide_bundle.py` 폴백을 쓴다(워크플로는 `lastorigin_data.json`만 `--add-data`로 넣으므로).
+
 ## 자율전투 데이터 메모 (`autonomous`)
 
 지수는 2025 가이드 이미지 표의 값을 옮긴 것이다. 지수 100 = 상단에 적힌 시간당 기준 수급량
@@ -138,7 +153,7 @@ python scripts/fetch_data.py --stage all
 
 GitHub Actions(`.github/workflows/build-exe.yml`): `v*` 태그를 푸시하면
 Windows에서 데이터 검증 → 단위 테스트 → PyInstaller EXE → Release 첨부(`LastOrigin-Helper.exe`)까지 자동 실행.
-태그 이름은 `lastorigin_helper/__init__.py`의 `__version__`(`0.1.1`)과 같아야 한다(`v0.1.1`).
+태그 이름은 `lastorigin_helper/__init__.py`의 `__version__`(`0.1.2`)과 같아야 한다(`v0.1.2`).
 수동 실행(`workflow_dispatch`)은 아티팩트만 만든다.
 
 ## 자동 업데이트 (`updater.py`)
@@ -158,25 +173,28 @@ Windows에서 데이터 검증 → 단위 테스트 → PyInstaller EXE → Rele
 lastorigin-helper/
 ├─ main.py                     실행 진입점
 ├─ lastorigin_helper/
-│  ├─ __init__.py              버전(0.1.1)
-│  ├─ data.py                  데이터 로드(+ data_bundle 폴백)·제조 시간 인덱스
+│  ├─ __init__.py              버전(0.1.2)
+│  ├─ data.py                  데이터 로드(+ data_bundle·guide_bundle 폴백)·제조 시간 인덱스
 │  ├─ data/lastorigin_data.json  수집 데이터(전투원 254·장비 487·제조식·자율전투)
+│  ├─ data/beginner_guide.json 뉴비·복귀 가이드(섹션 5·일일 숙제 9·출처 3)
 │  ├─ data_bundle.py           같은 JSON 번들(자동 생성)
-│  ├─ validation.py            스키마·중복·참조 무결성 검증
+│  ├─ guide_bundle.py          가이드 JSON 번들(자동 생성 — EXE 폴백)
+│  ├─ validation.py            스키마·중복·참조 무결성 검증(게임 데이터 + 가이드)
 │  ├─ matching.py              정규화·bigram/편집거리 퍼지 매칭·제조 시간 추출
 │  ├─ advisor.py               전투원·장비 조회, 제조 시간 후보 전부 나열
 │  ├─ search.py                도감 검색·상세 문구
 │  ├─ capture.py               PC 게임 창/scrcpy/전체 화면/ADB 캡처(읽기 전용)
 │  ├─ imaging.py               PNG/BMP 디코드·bilinear 확대·prepare_for_ocr
 │  ├─ ocr.py                   Windows 내장 OCR → tesseract
-│  ├─ storage.py               원자적 설정 저장·백업 복구
-│  ├─ viewmodel.py             표 행·정렬·요약·문단 서식 등 화면용 순수 로직(tkinter 없음)
+│  ├─ storage.py               원자적 설정 저장·백업 복구 + 가이드 숙제 체크 상태
+│  ├─ viewmodel.py             표 행·정렬·요약·문단 서식·가이드 필터·9시 KST 초기화 계산(tkinter 없음)
 │  ├─ updater.py               GitHub Releases 자동 업데이트(확인·다운로드·SHA-256·.bat 교체)
-│  └─ app.py                   tkinter UI (인식 · 도감 · 제조식 · 자율전투 · 미니 모드 · 사용법 팝업)
+│  └─ app.py                   tkinter UI (인식 · 도감 · 제조식 · 자율전투 · 가이드 · 미니 모드 · 사용법 팝업)
 ├─ scripts/
 │  ├─ fetch_data.py            데이터 수집 스크립트(재현 가능)
-│  └─ validate_data.py         데이터 검증 CLI (UTF-8 출력 설정 포함)
-├─ tests/                      단위 테스트 215개 (tkinter/디스플레이 없으면 UI 26개 건너뜀)
+│  ├─ build_guide_bundle.py    beginner_guide.json → guide_bundle.py 재생성
+│  └─ validate_data.py         데이터 검증 CLI (게임 데이터 + 가이드, UTF-8 출력 설정 포함)
+├─ tests/                      단위 테스트 240개 (tkinter/디스플레이 없으면 UI 30개 건너뜀)
 ├─ .github/workflows/build-exe.yml
 └─ build_windows.bat
 ```

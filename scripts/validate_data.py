@@ -15,6 +15,7 @@ sys.path.insert(0, ROOT)
 from lastorigin_helper import validation  # noqa: E402
 
 DEFAULT_PATH = os.path.join(ROOT, "lastorigin_helper", "data", "lastorigin_data.json")
+GUIDE_PATH = os.path.join(ROOT, "lastorigin_helper", "data", "beginner_guide.json")
 
 
 def _force_utf8_stdio():
@@ -65,6 +66,33 @@ def main(argv=None):
             return 1
     except Exception as exc:  # 번들이 없으면 경고만
         print(f"[경고] data_bundle 확인 못 함: {exc}")
+
+    # ---------- 뉴비·복귀 가이드 ----------
+    try:
+        with open(GUIDE_PATH, encoding="utf-8") as f:
+            guide = json.load(f)
+    except (OSError, ValueError) as exc:
+        print(f"[실패] beginner_guide.json을 못 읽었어: {exc}")
+        return 1
+    guide_errors = validation.validate_guide(guide)
+    if guide_errors:
+        print(f"[실패] beginner_guide.json 무결성 오류 {len(guide_errors)}건:")
+        for e in guide_errors[:50]:
+            print("  -", e)
+        return 1
+    try:
+        from lastorigin_helper import guide_bundle
+        if json.loads(guide_bundle.GUIDE_JSON) != guide:
+            print("[경고] guide_bundle.py가 beginner_guide.json과 달라. "
+                  "scripts/build_guide_bundle.py로 다시 만들어줘.")
+            return 1
+    except Exception as exc:
+        print(f"[경고] guide_bundle 확인 못 함: {exc}")
+    print("[통과] beginner_guide.json 무결성 OK")
+    print(f"  섹션 {len(guide.get('sections', []))}개 · "
+          f"일일 숙제 {len(guide.get('daily_checklist', []))}개 · "
+          f"출처 {len(guide.get('sources', []))}곳 · "
+          f"갱신일 {guide.get('updated')}")
     return 0
 
 
