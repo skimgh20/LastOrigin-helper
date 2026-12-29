@@ -53,8 +53,8 @@ WARN = "#A4550A"
 OK = "#1A7F37"
 DANGER = "#C0392B"
 
-TARGET_ORDER = [capture.TARGET_AUTO, capture.TARGET_PHONE_LINK, capture.TARGET_GAME,
-                capture.TARGET_SCRCPY, capture.TARGET_FULL]
+TARGET_ORDER = [capture.TARGET_AUTO, capture.TARGET_PHONE_LINK, capture.TARGET_WINDOW,
+                capture.TARGET_GAME, capture.TARGET_SCRCPY, capture.TARGET_FULL]
 TARGET_LABEL_TO_CODE = {capture.TARGET_LABELS[t]: t for t in TARGET_ORDER}
 TARGET_LABEL_LIST = [capture.TARGET_LABELS[t] for t in TARGET_ORDER]
 
@@ -115,6 +115,10 @@ class LastOriginHelper(tk.Tk):
         self.adb_capture_var = tk.BooleanVar(value=self.settings["adb_capture"])
         self.topmost_var = tk.BooleanVar(value=self.settings["topmost"])
         self.scrcpy_var = tk.StringVar(value=self.settings.get("scrcpy_path", ""))
+        self._selected_window_hwnd = int(self.settings.get("window_hwnd") or 0)
+        self._selected_window_title = self.settings.get("window_title", "")
+        self.window_choice_var = tk.StringVar()
+        self.window_choices = {}
         self.auto_speed_var = tk.StringVar(value=self.settings.get("auto_speed", "x3"))
         self.auto_material_var = tk.StringVar(
             value="전체" if not self.settings.get("auto_material") else
@@ -165,6 +169,7 @@ class LastOriginHelper(tk.Tk):
         self.refresh_auto()
         self.refresh_guide()
         self.load_guide_state()
+        self._update_window_picker_visibility()
         self._guide_after = self.after(30000, self._guide_tick)
         self._auto_update_after = self.after(1200, self._auto_check_update)
 
@@ -418,6 +423,9 @@ class LastOriginHelper(tk.Tk):
             "tab": tab_index,
             "auto_speed": self.auto_speed_var.get() if self.auto_speed_var.get() in ("x3", "x5") else "x3",
             "auto_material": AUTO_MATERIAL_LABEL_TO_KEY.get(self.auto_material_var.get(), ""),
+            "window_hwnd": self._current_window_hwnd(),
+            "window_title": (self._selected_window_title
+                             if isinstance(self._selected_window_title, str) else ""),
             "settings_version": storage.SETTINGS_VERSION,
         }
         try:
@@ -434,6 +442,62 @@ class LastOriginHelper(tk.Tk):
 
     def _current_target(self):
         return TARGET_LABEL_TO_CODE.get(self.target_var.get(), capture.TARGET_AUTO)
+
+    def _current_window_hwnd(self):
+        try:
+            return max(0, int(self._selected_window_hwnd or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    # ---------- 캡처 대상 / 창 직접 고르기 ----------
+    def _on_target_changed(self, _event=None):
+        self.save_settings()
+        self._update_window_picker_visibility()
+
+    def _update_window_picker_visibility(self, refresh=True):
+        if self._current_target() == capture.TARGET_WINDOW:
+            if not self.window_pick_row.winfo_manager():
+                self.window_pick_row.pack(fill="x", pady=(2, 0),
+                                          after=self.capture_action_row)
+            if refresh:
+                self.refresh_window_choices()
+        elif self.window_pick_row.winfo_manager():
+            self.window_pick_row.pack_forget()
+
+    def refresh_window_choices(self):
+        try:
+            windows = capture.list_windows()
+        except (capture.CaptureError, OSError, ValueError) as exc:
+            self.window_choices = {}
+            self.window_pick_box.configure(values=[])
+            self.window_choice_var.set("")
+            self.capture_status.configure(text=f"창 목록을 읽지 못했어: {exc}")
+            return
+        entries = capture.window_picker_entries(windows)
+        self.window_choices = {entry["label"]: entry for entry in entries}
+        labels = list(self.window_choices)
+        self.window_pick_box.configure(values=labels)
+        for label, entry in self.window_choices.items():
+            if entry["hwnd"] == self._current_window_hwnd():
+                self.window_choice_var.set(label)
+                return
+        self.window_choice_var.set("")
+        if labels:
+            self.capture_status.configure(
+                text="열린 창 목록에서 캡처할 창을 골라줘. 고른 뒤 [📷 인식하기]를 누르면 돼.")
+        else:
+            self.capture_status.configure(text="지금은 고를 수 있는 열린 창이 없어.")
+
+    def _on_window_chosen(self, _event=None):
+        entry = self.window_choices.get(self.window_choice_var.get())
+        if not entry:
+            return
+        self._selected_window_hwnd = int(entry["hwnd"])
+        self._selected_window_title = entry["title"]
+        self.save_settings()
+        self.capture_status.configure(
+            text=f"캡처할 창으로 '{entry['title']}'을(를) 골랐어. "
+                 f"[📷 인식하기]를 누르면 그 창을 캡처해.")
 
     # ---------- 탭 1: 인식 ----------
     def _build_capture_tab(self, notebook):
@@ -462,9 +526,9 @@ class LastOriginHelper(tk.Tk):
         ttk.Label(action, text="캡처 대상", style="Muted.TLabel").pack(side="left", padx=(16, 4))
         self.target_box = ttk.Combobox(
             action, textvariable=self.target_var, values=TARGET_LABEL_LIST,
-            state="readonly", width=36)
+            state="readonly", width=40)
         self.target_box.pack(side="left")
-        self.target_box.bind("<<ComboboxSelected>>", lambda _e: self.save_settings())
+        self.target_box.bind("<<ComboboxSelected>>", self._on_target_changed)
         ttk.Button(action, text="미니 모드", style="Accent.TButton",
                    command=self._enter_mini).pack(side="right")
         ttk.Button(action, text="⚙ 고급", style="Small.TButton",
@@ -497,9 +561,21 @@ class LastOriginHelper(tk.Tk):
                               "작은 창은 OCR 전에 자동 확대해.",
                   style="Muted.TLabel").pack(side="left", padx=8)
 
+        # 창 직접 고르기 (캡처 대상이 '현재 열린 창 직접 고르기'일 때만 보인다)
+        pick_row = ttk.Frame(frame)
+        self.window_pick_row = pick_row
+        ttk.Label(pick_row, text="창 선택", style="Muted.TLabel").pack(side="left", padx=(0, 4))
+        self.window_pick_box = ttk.Combobox(
+            pick_row, textvariable=self.window_choice_var, values=[], state="readonly",
+            width=52)
+        self.window_pick_box.pack(side="left", fill="x", expand=True)
+        self.window_pick_box.bind("<<ComboboxSelected>>", self._on_window_chosen)
+        ttk.Button(pick_row, text="목록 새로고침", style="Small.TButton",
+                   command=self.refresh_window_choices).pack(side="left", padx=(6, 0))
+
         self.capture_status = ttk.Label(frame, text="아직 캡처한 화면이 없어.",
-                                        style="Muted.TLabel")
-        self.capture_status.pack(anchor="w", pady=(4, 2))
+                                        style="Muted.TLabel", justify="left")
+        self.capture_status.pack(fill="x", pady=(4, 2))
         self._wrap_label(self.capture_status)
 
         preview_holder = ttk.Frame(frame, style="Card.TFrame")
@@ -526,12 +602,12 @@ class LastOriginHelper(tk.Tk):
         card.pack(fill="both", expand=True)
         self.pick_label = ttk.Label(card, text="아직 인식한 결과가 없어 — 위의 [📷 인식하기]를 눌러줘.",
                                     style="CardTitle.TLabel", font=FONT_BIG)
-        self.pick_label.pack(anchor="w")
+        self.pick_label.pack(anchor="w", fill="x")
         self._wrap_label(self.pick_label)
         self.result_summary_label = ttk.Label(
             card, text="캡처한 화면에서 전투원·장비 이름이나 제조 시간(HH:MM)을 찾아 여기에 보여줘.",
             style="CardHint.TLabel", justify="left")
-        self.result_summary_label.pack(anchor="w", pady=(2, 4))
+        self.result_summary_label.pack(anchor="w", fill="x", pady=(2, 4))
         self._wrap_label(self.result_summary_label)
         self.capture_result = self._make_text(card, height=8)
         self.capture_result.pack(fill="both", expand=True)
@@ -574,7 +650,8 @@ class LastOriginHelper(tk.Tk):
         try:
             image, source_label = capture.capture_target(
                 self._current_target(), self.scrcpy_var.get().strip(),
-                allow_adb=bool(self.adb_capture_var.get()))
+                allow_adb=bool(self.adb_capture_var.get()),
+                window_hwnd=self._current_window_hwnd())
         except (capture.CaptureError, imaging.ImageError, OSError, ValueError) as exc:
             self.capture_status.configure(text=str(exc))
             return None
@@ -1020,11 +1097,11 @@ class LastOriginHelper(tk.Tk):
         card = ttk.Frame(frame, style="Card.TFrame", padding=(14, 8))
         card.pack(fill="x", pady=(0, 6))
         self.auto_summary_label = ttk.Label(card, text="", style="CardTitle.TLabel")
-        self.auto_summary_label.pack(anchor="w")
+        self.auto_summary_label.pack(anchor="w", fill="x")
         self._wrap_label(self.auto_summary_label)
         self.auto_summary_sub = ttk.Label(card, text="", style="CardHint.TLabel",
                                           justify="left")
-        self.auto_summary_sub.pack(anchor="w", pady=(2, 0))
+        self.auto_summary_sub.pack(anchor="w", fill="x", pady=(2, 0))
         self._wrap_label(self.auto_summary_sub)
 
         paned = ttk.Panedwindow(frame, orient="vertical")
@@ -1234,7 +1311,7 @@ class LastOriginHelper(tk.Tk):
 
         ttk.Label(right, text="오늘의 일일 숙제", style="CardTitle.TLabel").pack(anchor="w")
         self.guide_date_label = ttk.Label(right, text="", style="CardHint.TLabel", justify="left")
-        self.guide_date_label.pack(anchor="w", pady=(2, 0))
+        self.guide_date_label.pack(fill="x", pady=(2, 0))
         self._wrap_label(self.guide_date_label, pad=6)
         self.guide_progress_label = ttk.Label(right, text="0 / 9 완료", style="CardMuted.TLabel")
         self.guide_progress_label.pack(anchor="w", pady=(2, 6))
@@ -1243,7 +1320,7 @@ class LastOriginHelper(tk.Tk):
             right,
             text="매일 오전 9시(한국 시각)에 자동 초기화돼. 체크 내용은 이 PC에만 저장돼.",
             style="CardMuted.TLabel", justify="left")
-        note.pack(side="bottom", anchor="w", pady=(8, 0))
+        note.pack(side="bottom", fill="x", pady=(8, 0))
         self._wrap_label(note, pad=6)
         self.guide_clear_button = ttk.Button(
             right, text="전체 체크 해제", style="Small.TButton",
@@ -1344,7 +1421,7 @@ class LastOriginHelper(tk.Tk):
         if section.get("summary"):
             summary = ttk.Label(card, text=section["summary"], style="CardMuted.TLabel",
                                 justify="left")
-            summary.pack(anchor="w", pady=(2, 4))
+            summary.pack(fill="x", pady=(2, 4))
             self._wrap_label(summary, pad=10)
         for item in viewmodel.guide_items(section):
             row = ttk.Frame(card, style="CardInner.TFrame")
@@ -1645,7 +1722,8 @@ class LastOriginHelper(tk.Tk):
         try:
             image, source_label = capture.capture_target(
                 self._current_target(), self.scrcpy_var.get().strip(),
-                allow_adb=bool(self.adb_capture_var.get()))
+                allow_adb=bool(self.adb_capture_var.get()),
+                window_hwnd=self._current_window_hwnd())
         except (capture.CaptureError, imaging.ImageError, OSError, ValueError) as exc:
             self.mini_status.configure(text=str(exc))
             return

@@ -113,6 +113,90 @@ class WindowPickTest(unittest.TestCase):
         windows = [(1, "Last Origin - 휴대폰과 연결", "ApplicationFrameWindow", 900, 800, False)]
         self.assertIsNone(capture.pick_game_window_info(windows))
 
+    # ---------- v0.1.2: Phone Link 다중 창 버그 수정 ----------
+    def test_phone_link_picks_visible_large_window_over_minimized_stub(self):
+        """최소화된 스텁 창과 보이는 실제 창 2개가 함께 있을 때 보이는 큰 창을 고른다."""
+        windows = [
+            (10, "휴대폰과 연결", "ApplicationFrameWindow", 900, 800, True),     # 최소화된 스텁
+            (11, "휴대폰과 연결", "ApplicationFrameWindow", 480, 620, False),    # 보이는 작은 창
+            (12, "휴대폰과 연결", "ApplicationFrameWindow", 560, 900, False),    # 보이는 큰 창
+        ]
+        info = capture.pick_phone_link_window_info(windows)
+        self.assertEqual(info["hwnd"], 12)
+        self.assertFalse(info["iconic"])
+
+    def test_phone_link_picks_visible_mirror_window_when_background_is_minimized(self):
+        windows = [
+            (10, "휴대폰과 연결", "ApplicationFrameWindow", 1200, 900, True),     # 숨은/최소화 백그라운드
+            (11, "휴대폰 화면 - Galaxy S26", "ApplicationFrameWindow", 420, 800, False),
+            (12, "SM-S931N", "WinUIDesktopWin32WindowClass", 400, 780, False),
+        ]
+        info = capture.pick_phone_link_window_info(windows)
+        self.assertEqual(info["hwnd"], 11)
+        self.assertFalse(info["iconic"])
+
+    def test_phone_link_mirror_title_beats_bigger_generic_window(self):
+        windows = [
+            (10, "휴대폰과 연결", "ApplicationFrameWindow", 1100, 800, False),  # Phone Link 앱 본창
+            (11, "휴대폰 화면", "ApplicationFrameWindow", 420, 800, False),        # 실제 폰 화면
+        ]
+        info = capture.pick_phone_link_window_info(windows)
+        self.assertEqual(info["hwnd"], 11)
+
+    def test_phone_link_all_iconic_reports_minimized(self):
+        windows = [
+            (10, "휴대폰과 연결", "ApplicationFrameWindow", 900, 800, True),
+            (11, "휴대폰 화면", "ApplicationFrameWindow", 420, 800, True),
+        ]
+        info = capture.pick_phone_link_window_info(windows)
+        self.assertTrue(info["iconic"])
+
+    def test_phone_link_new_title_hints(self):
+        for title in ("휴대폰 화면", "Phone screen", "Galaxy S26", "휴대폰 화면 - Galaxy S26"):
+            self.assertTrue(capture.is_phone_link_title(title), title)
+        self.assertTrue(capture.is_phone_link_title("휴대폰과 연결 - Galaxy S26"))
+        # scrcpy 기본 제목(모델명)은 제목만으로는 Phone Link가 아니다
+        self.assertFalse(capture.is_phone_link_title("SM-S942N"))
+        self.assertFalse(capture.is_phone_link_title("Last Origin"))
+
+    def test_phone_link_identified_by_process_name(self):
+        # 제목에 힌트가 없어도 PhoneExperienceHost/CrossDevice 프로세스면 Phone Link 후보다
+        windows = [
+            (1, "메모장", "Notepad", 800, 600, False, "notepad.exe"),
+            (2, "세로 화면", "ApplicationFrameWindow", 420, 820, False, "PhoneExperienceHost.exe"),
+        ]
+        info = capture.pick_phone_link_window_info(windows)
+        self.assertEqual(info["hwnd"], 2)
+        self.assertEqual(info["proc"], "PhoneExperienceHost.exe")
+        cross = [(3, "연결됨", "CrossDeviceResumeWindow", 600, 800, False, "CrossDevice.exe")]
+        self.assertEqual(capture.pick_phone_link_window_info(cross)["hwnd"], 3)
+
+    def test_phone_link_model_title_not_sdl_scrcpy(self):
+        # SDL_app(scrcpy 미러링)은 제목이 모델명이어도 Phone Link로 잡지 않는다.
+        windows = [(1, "SM-S942N", "SDL_app", 400, 800, False, "scrcpy.exe")]
+        self.assertIsNone(capture.pick_phone_link_window_info(windows))
+
+    def test_window_picker_entries_order_and_label(self):
+        windows = [
+            (1, "메모장", "Notepad", 400, 300, False),
+            (2, "휴대폰 화면", "ApplicationFrameWindow", 420, 800, False),
+            (3, "휴대폰과 연결", "ApplicationFrameWindow", 900, 700, True),
+            (4, "   ", "Empty", 100, 100, False),
+        ]
+        entries = capture.window_picker_entries(windows)
+        self.assertEqual([e["hwnd"] for e in entries], [2, 1, 3])
+        self.assertIn("휴대폰 화면", entries[0]["label"])
+        self.assertIn("420×800", entries[0]["label"])
+        self.assertIn("최소화", entries[2]["label"])
+        self.assertEqual(capture.pick_window_by_hwnd(windows, 3)["title"], "휴대폰과 연결")
+        self.assertIsNone(capture.pick_window_by_hwnd(windows, 99))
+        self.assertIsNone(capture.pick_window_by_hwnd(windows, 0))
+        self.assertIsNone(capture.pick_window_by_hwnd(windows, "junk"))
+
+    def test_window_picker_entries_empty(self):
+        self.assertEqual(capture.window_picker_entries([]), [])
+        self.assertEqual(capture.window_picker_entries(None), [])
+
 
 class CaptureTargetTest(unittest.TestCase):
     def test_full_target(self):
@@ -206,6 +290,17 @@ class CaptureTargetTest(unittest.TestCase):
         self.assertIn("자동 탐지", capture.TARGET_LABELS[capture.TARGET_AUTO])
         self.assertEqual(capture.TARGET_AUTO, "auto")
         self.assertEqual(capture.TARGET_PHONE_LINK, "phone_link")
+        self.assertIn("창", capture.TARGET_LABELS[capture.TARGET_WINDOW])
+        self.assertIn("직접 고르기", capture.TARGET_LABELS[capture.TARGET_WINDOW])
+
+    def test_window_target_requires_selection(self):
+        with self.assertRaises(capture.CaptureError) as ctx:
+            capture.capture_target(capture.TARGET_WINDOW)
+        self.assertIn("골라", str(ctx.exception))
+        with self.assertRaises(capture.CaptureError) as ctx2:
+            capture.capture_target(capture.TARGET_WINDOW, window_hwnd=7,
+                                   windows=[(1, "메모장", "Notepad", 400, 300, False)])
+        self.assertIn("못 찾았어", str(ctx2.exception))
 
 
 class AdbTest(unittest.TestCase):

@@ -118,6 +118,51 @@ class AppUiTest(unittest.TestCase):
         self.app._manual_rank()
         self.assertIn("먼저", self.app.capture_status.cget("text"))
 
+    def test_capture_status_is_full_width_and_wraps_wide(self):
+        try:
+            self.app.capture_status.configure(
+                text="휴대폰과 연결 창이 최소화돼 있어. 작업 표시줄에서 창을 복원한 뒤 다시 캡처해줘.")
+            self.app.update()
+            self.assertEqual(str(self.app.capture_status.pack_info().get("fill")), "x")
+            wraplength = int(self.app.capture_status.cget("wraplength"))
+            self.assertGreater(wraplength, 300)
+        finally:
+            self.app.capture_status.configure(text="아직 캡처한 화면이 없어.")
+            self.app.update()
+
+    def test_window_picker_lists_windows_and_saves_choice(self):
+        import json
+        fake_windows = [
+            (101, "휴대폰과 연결", "ApplicationFrameWindow", 900, 800, True),
+            (102, "휴대폰 화면 - Galaxy S26", "ApplicationFrameWindow", 420, 800, False),
+            (103, "메모장", "Notepad", 400, 300, False),
+        ]
+        try:
+            with mock.patch.object(app_module.capture, "list_windows",
+                                   return_value=fake_windows):
+                self.app.target_var.set(capture.TARGET_LABELS[capture.TARGET_WINDOW])
+                self.app._on_target_changed()
+                self.assertTrue(self.app.window_pick_row.winfo_manager())
+                values = list(self.app.window_pick_box.cget("values"))
+                self.assertEqual(len(values), 3)
+                self.assertIn("휴대폰 화면", values[0])
+                self.app.window_choice_var.set(values[0])
+                self.app._on_window_chosen()
+            self.assertEqual(self.app._selected_window_hwnd, 102)
+            with open(self.settings_file, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertEqual(saved["window_hwnd"], 102)
+            self.assertEqual(saved["target"], "window")
+            with mock.patch.object(app_module.capture, "capture_target",
+                                   side_effect=capture.CaptureError("테스트")) as cap_t:
+                self.app._capture()
+            self.assertEqual(cap_t.call_args.kwargs.get("window_hwnd"), 102)
+        finally:
+            self.app.target_var.set(app_module.TARGET_LABEL_LIST[0])
+            self.app._on_target_changed()
+            self.app._selected_window_hwnd = 0
+            self.app._selected_window_title = ""
+
     def test_manual_unit_lookup(self):
         self.app.manual_var.set("콘스탄챠 S2")
         self.app._manual_rank()

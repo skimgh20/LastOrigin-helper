@@ -79,10 +79,22 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(kept["target"], "game")
 
     def test_new_targets_accepted(self):
-        for target in ("auto", "phone_link", "game", "scrcpy", "full"):
+        for target in ("auto", "phone_link", "window", "game", "scrcpy", "full"):
             cfg = storage.normalize_settings({"target": target,
                                               "settings_version": storage.SETTINGS_VERSION})
             self.assertEqual(cfg["target"], target)
+
+    def test_window_selection_settings_roundtrip(self):
+        cfg = storage.normalize_settings({"target": "window", "window_hwnd": 123456,
+                                          "window_title": "휴대폰 화면 - Galaxy S26"})
+        self.assertEqual(cfg["target"], "window")
+        self.assertEqual(cfg["window_hwnd"], 123456)
+        self.assertEqual(cfg["window_title"], "휴대폰 화면 - Galaxy S26")
+        bad = storage.normalize_settings({"window_hwnd": "nope", "window_title": 5})
+        self.assertEqual(bad["window_hwnd"], 0)
+        self.assertEqual(bad["window_title"], "")
+        self.assertEqual(storage.normalize_settings({"window_hwnd": True})["window_hwnd"], 0)
+        self.assertEqual(storage.normalize_settings({"window_hwnd": -3})["window_hwnd"], 0)
 
     def test_geometry_sanitize(self):
         self.assertEqual(storage.sanitize_geometry("600x650"), "600x650")

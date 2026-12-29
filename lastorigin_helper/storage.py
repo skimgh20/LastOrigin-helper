@@ -78,7 +78,7 @@ def load_json(path, default):
 
 AUTO_SPEEDS = ("x3", "x5")
 SETTINGS_VERSION = 2
-TARGETS = ("auto", "phone_link", "game", "scrcpy", "full")
+TARGETS = ("auto", "phone_link", "window", "game", "scrcpy", "full")
 AUTO_MATERIALS = ("", "resources", "circuit", "red_chip", "blue_chip",
                   "normal_parts", "normal_module", "advanced_parts",
                   "advanced_module", "special_module", "alloy", "gene_seed",
@@ -98,6 +98,10 @@ def normalize_settings(raw):
     speed = raw.get("auto_speed") if raw.get("auto_speed") in AUTO_SPEEDS else "x3"
     material = raw.get("auto_material") if raw.get("auto_material") in AUTO_MATERIALS else ""
     tab = raw.get("tab") if isinstance(raw.get("tab"), int) and 0 <= raw.get("tab") <= 9 else 0
+    window_hwnd = raw.get("window_hwnd")
+    if isinstance(window_hwnd, bool) or not isinstance(window_hwnd, int) or window_hwnd < 0:
+        window_hwnd = 0
+    window_title = raw.get("window_title") if isinstance(raw.get("window_title"), str) else ""
     return {
         "target": target,
         "adb_capture": raw.get("adb_capture") is not False,
@@ -107,6 +111,8 @@ def normalize_settings(raw):
         "tab": tab,
         "auto_speed": speed,
         "auto_material": material,
+        "window_hwnd": window_hwnd,
+        "window_title": window_title,
         "settings_version": SETTINGS_VERSION,
     }
 

@@ -27,16 +27,28 @@ GAME_TITLE_HINTS = ("last origin", "lastorigin", "라스트오리진", "라스�
 MODEL_RE = re.compile(r"[A-Z]{2}-[A-Z0-9]{4,}")
 # '휴대폰과 연결'(Phone Link / Link to Windows) 창 제목 힌트(소문자 비교).
 # 라스트 오리진이 USB 디버깅 보안 차단에 걸려 scrcpy 대신 Phone Link 로 미러링할 때 쓴다.
-PHONE_LINK_TITLE_HINTS = ("휴대폰과 연결", "phone link", "link to windows", "폰 링크")
+# UWP Phone Link는 "휴대폰과 연결" 말고 실제 폰 화면 창 제목이 "휴대폰 화면"·"Phone screen"·
+# "Galaxy S26"·"SM-S931N" 같은 이름으로도 뜬다.
+PHONE_LINK_TITLE_HINTS = ("휴대폰과 연결", "phone link", "link to windows", "폰 링크",
+                          "휴대폰 화면", "phone screen", "galaxy")
+# Phone Link 미러링 화면(폰 화면) 제목 힌트 — 여러 후보 중 실제 폰 화면 창을 우선 고를 때 쓴다.
+PHONE_LINK_MIRROR_HINTS = ("휴대폰 화면", "phone screen", "galaxy")
+# 휴대폰과 연결 관련 프로세스(소문자 부분 일치). 프로세스 이름을 못 읽으면 빈 문자열로 무시한다.
+PHONE_LINK_PROCESS_HINTS = ("phoneexperiencehost", "crossdevice", "yourphone")
+# 제품 모델명(SM-S931N 등)이 제목에 들어있는지. scrcpy 기본 창 제목과 겹치므로 단독 모델명은
+# 제목만으로는 Phone Link로 보지 않고, SDL_app이 아닌 창 클래스·프로세스로 판별한다.
+_PHONE_MODEL_RE = re.compile(r"\b[A-Z]{2}-[A-Z0-9]{4,}\b")
 
 TARGET_AUTO = "auto"
 TARGET_PHONE_LINK = "phone_link"
+TARGET_WINDOW = "window"
 TARGET_GAME = "game"
 TARGET_SCRCPY = "scrcpy"
 TARGET_FULL = "full"
 TARGET_LABELS = {
     TARGET_AUTO: "자동 탐지 (게임 → 휴대폰과 연결 → scrcpy → 전체)",
     TARGET_PHONE_LINK: "휴대폰과 연결 창 (Phone Link)",
+    TARGET_WINDOW: "현재 열린 창 직접 고르기 (목록 선택)",
     TARGET_GAME: "PC 게임 창 (Last Origin)",
     TARGET_SCRCPY: "scrcpy 미러링 창 (폰)",
     TARGET_FULL: "전체 화면 (주 모니터)",
@@ -107,14 +119,17 @@ def scrcpy_args():
 # ---------- 창 목록 / 선택 (순수 함수) ----------
 
 def _window_info(entry):
-    """(hwnd, 제목[, 클래스, 너비, 높이[, 최소화]])를 dict로 정규화한다."""
+    """(hwnd, 제목[, 클래스, 너비, 높이[, 최소화[, 프로세스]]])를 dict로 정규화한다."""
     hwnd, title = entry[0], entry[1]
     cls = entry[2] if len(entry) > 2 else ""
     width = entry[3] if len(entry) > 3 else 0
     height = entry[4] if len(entry) > 4 else 0
     iconic = bool(entry[5]) if len(entry) > 5 else False
-    return {"hwnd": hwnd, "title": title, "cls": cls,
-            "area": max(width, 0) * max(height, 0), "iconic": iconic}
+    proc = entry[6] if len(entry) > 6 else ""
+    return {"hwnd": hwnd, "title": title or "", "cls": cls or "",
+            "width": max(width, 0), "height": max(height, 0),
+            "area": max(width, 0) * max(height, 0), "iconic": iconic,
+            "proc": str(proc or "")}
 
 
 def _best_window_info(entries):
@@ -164,23 +179,95 @@ def pick_game_window_info(windows):
 
 
 def pick_phone_link_window_info(windows):
-    """'휴대폰과 연결'(Phone Link) 창 정보 dict. 없으면 None."""
+    """'휴대폰과 연결'(Phone Link) 창 정보 dict. 없으면 None.
+
+    UWP Phone Link는 최소화된/숨겨진 '휴대폰과 연결' 백그라운드 창과 실제로 보이는 미러링 창
+    ('휴대폰 화면'·'Galaxy S26'·'SM-S931N' 등)이 함께 존재한다(전부 IsWindowVisible).
+    그래서 최소화 안 된 창 → 미러링 화면 제목 → 면적 가장 큰 창 순으로 고른다.
+    모든 후보가 최소화 상태일 때만 iconic=True가 돌아가 최소화 안내로 이어진다.
+    """
     infos = [_window_info(w) for w in windows]
-    infos = [i for i in infos
-             if _not_system_window(i) and is_phone_link_title(i["title"])]
+    infos = [i for i in infos if _is_phone_link_candidate(i)]
     if not infos:
         return None
-    return _best_window_info(infos)
+    return min(infos, key=_phone_link_sort_key)
+
+
+def _is_phone_link_candidate(info):
+    if not _not_system_window(info):
+        return False
+    if is_phone_link_title(info["title"]):
+        return True
+    proc = (info.get("proc") or "").lower()
+    if proc and any(hint in proc for hint in PHONE_LINK_PROCESS_HINTS):
+        return True
+    # 모델명 제목(SM-S931N 등)은 scrcpy 기본 창 제목(SDL_app)과 겹치므로 SDL_app은 제외한다.
+    if info.get("cls") != "SDL_app" and _PHONE_MODEL_RE.search(info["title"].upper()):
+        return True
+    return False
+
+
+def _is_phone_mirror_info(info):
+    """실제 폰 화면(미러링) 창으로 보이는 제목인지."""
+    title = (info.get("title") or "").strip()
+    low = title.lower()
+    if any(hint in low for hint in PHONE_LINK_MIRROR_HINTS):
+        return True
+    return bool(_PHONE_MODEL_RE.search(title.upper()))
+
+
+def _phone_link_sort_key(info):
+    # ① 최소화되지 않은 창 ② 미러링 화면 제목 ③ 면적 가장 큰 창
+    return (1 if info["iconic"] else 0,
+            0 if _is_phone_mirror_info(info) else 1,
+            -info["area"],
+            str(info["hwnd"]))
 
 
 def pick_target_window_info(windows, target):
-    """대상(auto/phone_link/game/scrcpy/full)에 맞는 창 정보. full이면 None."""
+    """대상(auto/phone_link/window/game/scrcpy/full)에 맞는 창 정보. full·window면 None."""
     if target == TARGET_PHONE_LINK:
         return pick_phone_link_window_info(windows)
     if target == TARGET_GAME:
         return pick_game_window_info(windows)
     if target == TARGET_SCRCPY:
         return pick_mirror_window_info(windows)
+    return None
+
+
+def window_picker_entries(windows):
+    """사용자가 직접 골라 캡처할 창 목록. 최소화 안 된 창 → 넓은 창 순.
+
+    반환: [{'hwnd', 'title', 'label', 'iconic', 'area'}, ...]
+    """
+    infos = [_window_info(w) for w in windows or []]
+    infos = [i for i in infos if (i["title"] or "").strip()]
+    infos.sort(key=lambda i: (1 if i["iconic"] else 0, -i["area"], i["title"],
+                              str(i["hwnd"])))
+    out = []
+    for info in infos:
+        label = info["title"].strip()
+        if info["width"] and info["height"]:
+            label += f"  ({info['width']}×{info['height']})"
+        if info["iconic"]:
+            label += " · 최소화"
+        out.append({"hwnd": info["hwnd"], "title": info["title"].strip(),
+                    "label": label, "iconic": info["iconic"], "area": info["area"]})
+    return out
+
+
+def pick_window_by_hwnd(windows, hwnd):
+    """hwnd가 같은 창 정보 dict. 없으면 None."""
+    try:
+        target = int(hwnd)
+    except (TypeError, ValueError):
+        return None
+    if target <= 0:
+        return None
+    for entry in windows or []:
+        info = _window_info(entry)
+        if info["hwnd"] == target:
+            return info
     return None
 
 
@@ -264,8 +351,68 @@ def set_dpi_awareness():
             pass
 
 
+def _process_name_for_hwnd(user32, hwnd):
+    """창의 프로세스 파일 이름(예: PhoneExperienceHost.exe). 실패하면 빈 문자열.
+
+    권한 문제·오류는 전부 삼키고 캡처에는 영향을 주지 않는다.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return ""
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            return ""
+        try:
+            kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+            kernel32.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                ctypes.POINTER(wintypes.DWORD)]
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buf))
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return os.path.basename(buf.value)
+        finally:
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return ""
+    return ""
+
+
+def _is_cloaked_window(hwnd):
+    """DWM이 숨김(클로킹) 처리한 UWP 백그라운드 창인지. 실패하면 False."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        dwmapi = ctypes.windll.dwmapi
+        DWMWA_CLOAKED = 14
+        dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+        dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                                 ctypes.c_void_p, wintypes.DWORD]
+        cloaked = wintypes.DWORD(0)
+        hr = dwmapi.DwmGetWindowAttribute(
+            hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+        return hr == 0 and cloaked.value != 0
+    except Exception:
+        return False
+
+
 def list_windows():
-    """보이는 창 목록 [(hwnd, 제목, 클래스, 너비, 높이, 최소화여부)]. Windows 전용."""
+    """보이는 창 목록 [(hwnd, 제목, 클래스, 너비, 높이, 최소화여부, 프로세스)]. Windows 전용."""
     user32 = _user32()
     import ctypes
     from ctypes import wintypes
@@ -292,7 +439,11 @@ def list_windows():
             width = rect.right - rect.left
             height = rect.bottom - rect.top
         iconic = bool(user32.IsIconic(hwnd))
-        found.append((int(hwnd), title, cls_buf.value, width, height, iconic))
+        if _is_cloaked_window(hwnd):
+            # 숨겨진 UWP 백그라운드 창은 '최소화'처럼 취급해 실제 보이는 창 뒤로 밀린다.
+            iconic = True
+        proc = _process_name_for_hwnd(user32, hwnd)
+        found.append((int(hwnd), title, cls_buf.value, width, height, iconic, proc))
         return True
 
     user32.EnumWindows(callback, 0)
@@ -424,9 +575,9 @@ def _capture_rect_to_bmp(left, top, width, height, hwnd=None):
 
 
 def _capture_window_by_info(info, kind_label, hint):
-    user32 = _user32()
     if info is None:
         raise CaptureError(hint)
+    user32 = _user32()
     if info.get("iconic"):
         raise CaptureError(
             f"{kind_label} 창이 최소화돼 있어. 작업 표시줄에서 창을 복원한 뒤 다시 캡처해줘."
@@ -452,7 +603,20 @@ def capture_phone_link_window():
     return _capture_window_by_info(
         info, "휴대폰과 연결",
         "'휴대폰과 연결'(Phone Link) 창을 못 찾았어. PC에서 휴대폰과 연결 앱의 폰 화면을 "
-        "띄워 두거나, 캡처 대상을 직접 골라줘.")
+        "띄워 두거나, 캡처 대상을 '현재 열린 창 직접 고르기'로 바꿔 목록에서 골라줘.")
+
+
+def capture_selected_window(hwnd, windows=None):
+    """사용자가 목록에서 직접 고른 창(hwnd)을 캡처한다."""
+    if not hwnd:
+        raise CaptureError(
+            "캡처할 창을 아직 안 골랐어. 캡처 대상을 '현재 열린 창 직접 고르기'로 두고 "
+            "옆 목록에서 창을 골라줘.")
+    entries = windows if windows is not None else list_windows()
+    info = pick_window_by_hwnd(entries, hwnd)
+    return _capture_window_by_info(
+        info, "선택한 창",
+        "고른 창을 못 찾았어. 창이 닫혔으면 '목록 새로고침'을 누르고 다시 골라줘.")
 
 
 def capture_mirror_window():
@@ -689,14 +853,19 @@ def capture_auto(game_capture=None, phone_link_capture=None, scrcpy_path="",
 def capture_target(target=TARGET_AUTO, scrcpy_path="", allow_adb=True,
                    windows=None, game_capture=None, mirror_capture=None,
                    adb_capture=None, find_adb=None, full_capture=None,
-                   phone_link_capture=None):
-    """대상(자동 / 휴대폰과 연결 / 게임 창 / scrcpy 미러링 / 전체 화면) 캡처. (PixelImage, 라벨)."""
+                   phone_link_capture=None, window_hwnd=0):
+    """대상(자동 / 휴대폰과 연결 / 창 직접 고르기 / 게임 창 / scrcpy 미러링 / 전체 화면) 캡처.
+
+    반환: (PixelImage, 라벨).
+    """
     if target == TARGET_FULL:
         full_capture = full_capture or capture_full_screen
         return full_capture(), "전체 화면"
     if target == TARGET_PHONE_LINK:
         phone_link_capture = phone_link_capture or capture_phone_link_window
         return phone_link_capture(), "휴대폰과 연결 창"
+    if target == TARGET_WINDOW:
+        return capture_selected_window(window_hwnd, windows=windows), "선택한 창"
     if target == TARGET_SCRCPY:
         return capture_mirror_smart(
             scrcpy_path, allow_adb=allow_adb, windows=windows,
