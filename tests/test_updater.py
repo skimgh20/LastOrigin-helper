@@ -341,6 +341,28 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("\r\n", bat)
         bat.encode("ascii")  # cmd 기본 코드페이지에서 깨지지 않아야 한다
 
+    def test_build_update_script_clears_inherited_env_before_start(self):
+        bat = updater.build_update_script(
+            r"C:\Temp\lastorigin-update-1\LastOrigin-Helper.exe.part.tmp",
+            r"C:\Tools\Last Origin\LastOrigin-Helper.exe")
+        start_idx = bat.index('start "" "%TARGET%"')
+        launch_idx = bat.index(":launch")
+        expected = {
+            "_MEIPASS2", "_PYI_APPLICATION_HOME_DIR", "_PYI_ARCHIVE_FILE",
+            "_PYI_PARENT_PROCESS_LEVEL", "_PYI_SPLASH_IPC", "PYTHONHOME", "PYTHONPATH",
+        }
+        self.assertEqual(set(updater.UPDATE_ENV_CLEAR_VARS), expected)
+        for name in expected:
+            line = f'set "{name}="'
+            self.assertIn(line, bat)
+            idx = bat.index(line)
+            self.assertGreater(idx, launch_idx, line)
+            self.assertLess(idx, start_idx, line)
+        # 종료 대기·재시도 흐름은 그대로 유지된다
+        self.assertIn('move /y "%NEW%" "%TARGET%" >nul 2>&1', bat)
+        self.assertIn("if not errorlevel 1 goto launch", bat)
+        self.assertIn("if %TRIES% GEQ 60 goto failed", bat)
+
     def test_write_update_script(self):
         tmp = tempfile.TemporaryDirectory()
         try:
@@ -409,6 +431,41 @@ class ApplyUpdateTest(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_apply_update_strips_inherited_env_for_launch(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            exe = os.path.join(tmp.name, "LastOrigin-Helper.exe")
+            with open(exe, "wb") as fh:
+                fh.write(b"old")
+            release = make_release()
+            fake_popen = mock.Mock(return_value=mock.Mock())
+
+            def fake_opener(request, timeout=None):
+                return FakeResponse(EXE_BYTES, url=GOOD_URL)
+
+            work = os.path.join(tmp.name, "work")
+            os.makedirs(work)
+            dirty = {
+                "_MEIPASS2": r"C:\Users\vip\AppData\Local\Temp\_MEI00002d242",
+                "_PYI_APPLICATION_HOME_DIR": r"C:\Users\vip\AppData\Local\Temp\_MEI00002d242",
+                "_PYI_ARCHIVE_FILE": r"C:\Temp\_MEI00002d242\LastOrigin-Helper.exe",
+                "_PYI_PARENT_PROCESS_LEVEL": "1",
+                "_PYI_SPLASH_IPC": "0",
+                "PYTHONHOME": r"C:\Temp\_MEI00002d242",
+                "PYTHONPATH": r"C:\Temp\_MEI00002d242\base_library.zip",
+                "LAST_ORIGIN_KEEP_ME": "1",
+            }
+            with mock.patch.object(updater.tempfile, "mkdtemp", return_value=work):
+                with mock.patch.dict(os.environ, dirty):
+                    updater.apply_update(release, current_exe=exe, opener=fake_opener,
+                                         popen=fake_popen)
+            env = fake_popen.call_args[1]["env"]
+            for key in updater.UPDATE_ENV_CLEAR_VARS:
+                self.assertNotIn(key, env)
+            self.assertEqual(env.get("LAST_ORIGIN_KEEP_ME"), "1")
+        finally:
+            tmp.cleanup()
+
     def test_launch_failure_raises_update_error(self):
         tmp = tempfile.TemporaryDirectory()
         try:
@@ -439,6 +496,52 @@ class ApplyUpdateTest(unittest.TestCase):
         opened.assert_called_once_with(updater.RELEASES_URL)
         with mock.patch.object(updater.webbrowser, "open", side_effect=RuntimeError("x")):
             self.assertFalse(updater.open_release_page(HTML_URL))
+
+
+class LaunchEnvTest(unittest.TestCase):
+    DIRTY_ENV = {
+        "_MEIPASS2": r"C:\Users\vip\AppData\Local\Temp\_MEI00002d242",
+        "_PYI_APPLICATION_HOME_DIR": r"C:\Users\vip\AppData\Local\Temp\_MEI00002d242",
+        "_PYI_ARCHIVE_FILE": r"C:\Temp\_MEI00002d242\LastOrigin-Helper.exe",
+        "_PYI_PARENT_PROCESS_LEVEL": "1",
+        "_PYI_SPLASH_IPC": "0",
+        "PYTHONHOME": r"C:\Temp\_MEI00002d242",
+        "PYTHONPATH": r"C:\Temp\_MEI00002d242\base_library.zip",
+        "pythonhome": "lowercase-dup",
+    }
+
+    def test_sanitized_update_env_strips_pyinstaller_and_python_vars(self):
+        env = dict(self.DIRTY_ENV)
+        env.update({"PATH": r"C:\Windows\System32", "SYSTEMROOT": r"C:\Windows",
+                    "LAST_ORIGIN_KEEP_ME": "1"})
+        clean = updater.sanitized_update_env(env)
+        self.assertEqual(clean, {"PATH": r"C:\Windows\System32",
+                                 "SYSTEMROOT": r"C:\Windows",
+                                 "LAST_ORIGIN_KEEP_ME": "1"})
+        # 원본 사전은 건드리지 않는다
+        self.assertEqual(env, dict(self.DIRTY_ENV, **{"PATH": r"C:\Windows\System32",
+                                                       "SYSTEMROOT": r"C:\Windows",
+                                                       "LAST_ORIGIN_KEEP_ME": "1"}))
+        for name, hit in (("_MEIPASS2", True), ("_PYI_ARCHIVE_FILE", True),
+                          ("_mei12345", True), ("PYTHONSTARTUP", True),
+                          ("PATH", False), ("TEMP", False), ("", False)):
+            self.assertIs(updater.should_clear_update_env(name), hit, name)
+
+    def test_launch_update_script_passes_clean_env(self):
+        fake_popen = mock.Mock(return_value=mock.Mock())
+        with mock.patch.dict(os.environ, dict(self.DIRTY_ENV, LAST_ORIGIN_KEEP_ME="1")):
+            updater.launch_update_script("lastorigin-update-x.bat", popen=fake_popen)
+        args, kwargs = fake_popen.call_args
+        self.assertEqual(args[0], ["cmd", "/c", "lastorigin-update-x.bat"])
+        env = kwargs["env"]
+        for key in updater.UPDATE_ENV_CLEAR_VARS + ("pythonhome",):
+            self.assertNotIn(key, env)
+        self.assertEqual(env.get("LAST_ORIGIN_KEEP_ME"), "1")
+        self.assertIn("PATH", env)
+        # os.environ 자체는 그대로라 현재 프로세스에는 영향이 없다
+        with mock.patch.dict(os.environ, dict(self.DIRTY_ENV)):
+            updater.launch_update_script("x.bat", popen=fake_popen)
+            self.assertIn("_PYI_ARCHIVE_FILE", os.environ)
 
 
 class CleanupTest(unittest.TestCase):

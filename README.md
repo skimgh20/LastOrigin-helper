@@ -1,4 +1,4 @@
-# 라스트 오리진 PC 헬퍼 (v0.1.3)
+# 라스트 오리진 PC 헬퍼 (v0.1.4)
 
 라스트 오리진(Last Origin)을 하면서 **전투원·장비 정보 조회, 제조 시간 후보 확인, 뉴비·복귀 공략과 일일 숙제 체크**를 빠르게 하도록 돕는
 PC 보조 프로그램(Windows, Python + tkinter).
@@ -166,7 +166,7 @@ python scripts/fetch_data.py --stage all
 
 GitHub Actions(`.github/workflows/build-exe.yml`): `v*` 태그를 푸시하면
 Windows에서 데이터 검증 → 단위 테스트 → PyInstaller EXE → Release 첨부(`LastOrigin-Helper.exe`)까지 자동 실행.
-태그 이름은 `lastorigin_helper/__init__.py`의 `__version__`(`0.1.3`)과 같아야 한다(`v0.1.3`).
+태그 이름은 `lastorigin_helper/__init__.py`의 `__version__`(`0.1.4`)과 같아야 한다(`v0.1.4`).
 수동 실행(`workflow_dispatch`)은 아티팩트만 만든다.
 
 ## 자동 업데이트 (`updater.py`)
@@ -178,6 +178,11 @@ Windows에서 데이터 검증 → 단위 테스트 → PyInstaller EXE → Rele
 - `지금 업데이트`: EXE 실행 중이면 임시 폴더에 받아 크기 상한(128MB)·받은 크기·EXE 형식(`MZ`)·
   SHA-256(digest가 제공된 경우)을 검증하고, 교체용 `.bat`을 띄운 뒤 앱이 닫히기를 기다렸다가
   `LastOrigin-Helper.exe`를 바꿔 넣고 새 버전을 다시 띄운다. 실패하거나 소스 실행 중이면 브라우저로 Release 페이지를 연다.
+- **v0.1.4 자동 업데이트 재시작 오류 수정**: 교체용 `.bat`이 새 EXE를 `start`하기 직전에 부모 EXE가 물려준 PyInstaller/Python 환경변수
+  (`_MEIPASS2`·`_PYI_APPLICATION_HOME_DIR`·`_PYI_ARCHIVE_FILE`·`_PYI_PARENT_PROCESS_LEVEL`·`_PYI_SPLASH_IPC`·`PYTHONHOME`·`PYTHONPATH`)를
+  전부 `set "...="`로 비우고, `cmd /c`로 `.bat`을 띄울 때도 `env` 사본에서 `_MEI*`·`_PYI_*`·`PYTHON*` 키를 빼고 넘긴다(이중 안전장치).
+  그래서 새 EXE가 이미 지워진 옛 `_MEI...` 폴더에서 `python312.dll`을 찾다가 `Failed to load Python DLL` 팝업으로 죽던 문제가 없다.
+  구 EXE 종료 대기(`move /y` 재시도 최대 60회, 약 1초 간격, 성공 후 실행)는 그대로다.
 - 하루 지난 `lastorigin-update-*` 임시 폴더는 시작할 때 조용히 정리한다.
 
 ## 폴더 구조
@@ -186,7 +191,7 @@ Windows에서 데이터 검증 → 단위 테스트 → PyInstaller EXE → Rele
 lastorigin-helper/
 ├─ main.py                     실행 진입점
 ├─ lastorigin_helper/
-│  ├─ __init__.py              버전(0.1.3)
+│  ├─ __init__.py              버전(0.1.4)
 │  ├─ data.py                  데이터 로드(+ data_bundle·guide_bundle 폴백)·제조 시간 인덱스
 │  ├─ data/lastorigin_data.json  수집 데이터(전투원 254·장비 487·제조식·자율전투)
 │  ├─ data/beginner_guide.json 뉴비·복귀·올타임·따라잡기 가이드(섹션 7·일일 숙제 9·출처 13)
@@ -207,7 +212,7 @@ lastorigin-helper/
 │  ├─ fetch_data.py            데이터 수집 스크립트(재현 가능)
 │  ├─ build_guide_bundle.py    beginner_guide.json → guide_bundle.py 재생성
 │  └─ validate_data.py         데이터 검증 CLI (게임 데이터 + 가이드, UTF-8 출력 설정 포함)
-├─ tests/                      단위 테스트 254개 (tkinter/디스플레이 없으면 UI 32개 건너뜀)
+├─ tests/                      단위 테스트 258개 (tkinter/디스플레이 없으면 UI 32개 건너뜀)
 ├─ .github/workflows/build-exe.yml
 └─ build_windows.bat
 ```

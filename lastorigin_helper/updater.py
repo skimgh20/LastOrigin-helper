@@ -61,6 +61,33 @@ UPDATE_DIR_PREFIX = "lastorigin-update-"
 UPDATE_LOG_NAME = "lastorigin-update.log"
 MAX_API_BYTES = 1024 * 1024
 
+# PyInstaller onefile EXE 가 자식 프로세스(.bat → 새 EXE)로 물려주면 안 되는 환경변수.
+# 부모 EXE 가 물려준 _MEI* 임시 폴더는 이미 지워졌거나 곧 지워지므로, 새 EXE 가 그 값을
+# 물려받으면 삭제된 _MEI...\python312.dll 을 찾다가 "Failed to load Python DLL" 로 죽는다.
+UPDATE_ENV_CLEAR_VARS = (
+    "_MEIPASS2",
+    "_PYI_APPLICATION_HOME_DIR",
+    "_PYI_ARCHIVE_FILE",
+    "_PYI_PARENT_PROCESS_LEVEL",
+    "_PYI_SPLASH_IPC",
+    "PYTHONHOME",
+    "PYTHONPATH",
+)
+
+
+def should_clear_update_env(name) -> bool:
+    """PyInstaller/Python 상속 환경변수인지 (_MEI* · _PYI_* · PYTHON*). 대소문자 무시."""
+    upper = str(name).upper()
+    return (upper.startswith("_MEI") or upper.startswith("_PYI_")
+            or upper.startswith("PYTHON"))
+
+
+def sanitized_update_env(env=None) -> dict:
+    """상속 환경변수에서 _MEI* / _PYI_* / PYTHON* 키를 뺀 사본을 돌려준다(원본은 그대로)."""
+    source = os.environ if env is None else env
+    return {key: value for key, value in source.items()
+            if not should_clear_update_env(key)}
+
 
 class UpdateError(Exception):
     """사용자에게 그대로 보여줄 수 있는 한국어 오류 메시지."""
@@ -404,9 +431,13 @@ def build_update_script(new_exe: str, target_exe: str) -> str:
     """지금 EXE 가 닫힐 때까지 기다렸다가 새 파일로 바꾸고 다시 띄우는 .bat 내용.
 
     cmd.exe 기본 코드페이지에서도 깨지지 않게 ASCII 영어만 쓴다.
+    새 EXE 를 start 하기 직전에 부모 EXE 로부터 물려받은 PyInstaller/Python 환경변수를
+    비운다. 이 값들이 남아 있으면 새 EXE 가 이미 지워진 옛 _MEI... 폴더에서
+    python312.dll 을 찾다가 "Failed to load Python DLL" 로 죽는다.
     """
     new_path = _script_path(new_exe)
     target_path = _script_path(target_exe)
+    clear_env_lines = [f'set "{name}="' for name in UPDATE_ENV_CLEAR_VARS]
     lines = [
         "@echo off",
         "setlocal",
@@ -426,6 +457,8 @@ def build_update_script(new_exe: str, target_exe: str) -> str:
         'del "%~f0" >nul 2>&1',
         "exit /b 1",
         ":launch",
+        "rem Clear inherited PyInstaller/Python env so the new EXE extracts to a fresh _MEI folder.",
+        *clear_env_lines,
         'start "" "%TARGET%"',
         'del "%~f0" >nul 2>&1',
         "exit /b 0",
@@ -444,11 +477,17 @@ def write_update_script(new_exe: str, target_exe: str, script_dir: str = "") -> 
 
 
 def launch_update_script(script_path: str, popen=None):
-    """교체용 .bat 을 별도 콘솔 창에서 실행한다."""
+    """교체용 .bat 을 별도 콘솔 창에서 실행한다.
+
+    .bat 이 새 EXE 를 띄울 때 부모 EXE 의 PyInstaller/Python 환경변수(_MEI* · _PYI_* ·
+    PYTHON*)를 물려주지 않도록 env 사본에서 그 키들을 빼고 넘긴다(스크립트 안의
+    `set "...="` 초기화와 함께 이중 안전장치).
+    """
     run = popen or subprocess.Popen
     kwargs = {
         "cwd": os.path.dirname(os.path.abspath(script_path)) or ".",
         "close_fds": True,
+        "env": sanitized_update_env(),
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
