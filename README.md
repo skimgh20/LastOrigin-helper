@@ -176,7 +176,7 @@ lastorigin-helper/
 ├─ scripts/
 │  ├─ fetch_data.py            데이터 수집 스크립트(재현 가능)
 │  └─ validate_data.py         데이터 검증 CLI (UTF-8 출력 설정 포함)
-├─ tests/                      단위 테스트 214개 (tkinter/디스플레이 없으면 UI 25개 건너뜀)
+├─ tests/                      단위 테스트 215개 (tkinter/디스플레이 없으면 UI 26개 건너뜀)
 ├─ .github/workflows/build-exe.yml
 └─ build_windows.bat
 ```
